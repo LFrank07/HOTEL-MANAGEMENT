@@ -1,5 +1,8 @@
 package hotel.model;
 
+import java.text.DecimalFormat;
+import java.text.DecimalFormatSymbols;
+import java.util.Locale;
 import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.Date;
