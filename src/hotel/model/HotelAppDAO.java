@@ -7,8 +7,6 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.text.DecimalFormat;
-import java.text.DecimalFormatSymbols;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -110,6 +108,31 @@ public class HotelAppDAO {
         return new BigDecimal(cleaned);
     }
 
+    public static String friendlyDbMessage(Exception ex) {
+        if (ex == null) {
+            return "Something went wrong while processing your request. Please try again.";
+        }
+        String raw = ex.getMessage() != null ? ex.getMessage().trim() : "";
+        String lower = raw.toLowerCase(Locale.ROOT);
+
+        if (lower.contains("uq_stays_reservation") || lower.contains("duplicate entry")) {
+            return "This reservation has already been checked in and cannot be checked in again.";
+        }
+        if (lower.contains("foreign key constraint fails") || lower.contains("on delete restrict")) {
+            return "Cannot delete or change this item because it is still linked to existing bookings, stays, rooms, or staff.";
+        }
+        if (lower.contains("invoice already paid")) {
+            return "This invoice has already been paid in full.";
+        }
+        if (lower.contains("already belongs to another guest") || lower.contains("already used by another guest")) {
+            return raw;
+        }
+        if (raw.isEmpty()) {
+            return "Something went wrong while processing your request. Please try again.";
+        }
+        return raw;
+    }
+
     public void ensureExtendedColumns(Connection conn) throws SQLException {
         if (schemaColumnsChecked) return;
         synchronized (this) {
@@ -185,7 +208,7 @@ public class HotelAppDAO {
         }
     }
 
-    // Chi lay cac loai phong chung (Hotel_ID IS NULL) + loai phong rieng cua hotelId
+    // Only load shared room types (Hotel_ID IS NULL) plus room types scoped to the selected hotel
     public Map<Integer, String> getRoomTypesForHotel(Integer hotelId) throws SQLException {
         ensureDefaultRoomTypes();
         Map<Integer, String> map = new LinkedHashMap<>();
@@ -229,13 +252,13 @@ public class HotelAppDAO {
 
     public int addRoomType(String name, BigDecimal basePrice, int capacity, Integer hotelId) throws SQLException {
         if (name == null || name.trim().isEmpty()) {
-            throw new IllegalArgumentException("Room Type name cannot be empty.");
+            throw new IllegalArgumentException("Please enter a room type name.");
         }
         if (capacity < 1 || capacity > 5) {
-            throw new IllegalArgumentException("Capacity must be between 1 and 5.");
+            throw new IllegalArgumentException("Guest capacity must be between 1 and 5.");
         }
         if (basePrice == null || basePrice.compareTo(BigDecimal.ZERO) < 0) {
-            throw new IllegalArgumentException("Base price cannot be negative.");
+            throw new IllegalArgumentException("Default price cannot be negative.");
         }
         try (Connection conn = DatabaseConnection.getConnection()) {
             ensureExtendedColumns(conn);
@@ -258,6 +281,12 @@ public class HotelAppDAO {
     }
 
     public int addHotel(String name, String address) throws SQLException {
+        if (name == null || name.trim().isEmpty()) {
+            throw new IllegalArgumentException("Please enter a hotel name.");
+        }
+        if (address == null || address.trim().isEmpty()) {
+            throw new IllegalArgumentException("Please enter a hotel address.");
+        }
         try (Connection conn = DatabaseConnection.getConnection()) {
             int nextId = nextId(conn, "Hotels", "Hotel_ID");
             String sql = "INSERT INTO Hotels (Hotel_ID, Name, Address) VALUES (?, ?, ?)";
@@ -278,7 +307,7 @@ public class HotelAppDAO {
             throw new IllegalArgumentException("Please enter valid room numbers (e.g. 101-105 or 101, 102, 104).");
         }
         if (customRoomPrice != null && customRoomPrice.compareTo(BigDecimal.ZERO) < 0) {
-            throw new IllegalArgumentException("Room price cannot be negative.");
+            throw new IllegalArgumentException("Custom room price cannot be negative.");
         }
 
         String sql = "INSERT IGNORE INTO Room (Hotel_ID, Room_Number, RoomStatus, FloorNumber, TypeID, RoomPrice) " +
@@ -306,6 +335,9 @@ public class HotelAppDAO {
     }
 
     public int generateRoomsForHotel(int hotelId, int totalFloors, int roomsPerFloor) throws SQLException {
+        if (totalFloors < 1 || roomsPerFloor < 1) {
+            throw new IllegalArgumentException("Floors and rooms per floor must be greater than 0.");
+        }
         ensureDefaultRoomTypes();
         List<Integer> typeIds = new ArrayList<>();
         try (Connection conn = DatabaseConnection.getConnection()) {
@@ -320,7 +352,7 @@ public class HotelAppDAO {
                 }
             }
             if (typeIds.isEmpty()) {
-                throw new SQLException("RoomType is empty.");
+                throw new SQLException("No room types are available for this hotel yet.");
             }
 
             String sql = "INSERT IGNORE INTO Room (Hotel_ID, Room_Number, RoomStatus, FloorNumber, TypeID, RoomPrice) " +
@@ -347,13 +379,18 @@ public class HotelAppDAO {
 
     public void updateRoom(int hotelId, String oldRoomNumber, String newRoomNumber,
                            int floorNumber, int newTypeId, String roomStatus, BigDecimal customRoomPrice) throws SQLException {
+        if (oldRoomNumber == null || oldRoomNumber.trim().isEmpty()) {
+            throw new IllegalArgumentException("Please enter the current room number.");
+        }
+        if (newRoomNumber == null || newRoomNumber.trim().isEmpty()) {
+            throw new IllegalArgumentException("Please enter the new room number.");
+        }
         if (customRoomPrice != null && customRoomPrice.compareTo(BigDecimal.ZERO) < 0) {
             throw new IllegalArgumentException("Room price cannot be negative.");
         }
         try (Connection conn = DatabaseConnection.getConnection()) {
             ensureExtendedColumns(conn);
 
-            // Lay TypeID hien tai cua phong
             Integer currentTypeId = null;
             try (PreparedStatement ps = conn.prepareStatement(
                     "SELECT TypeID FROM Room WHERE Hotel_ID = ? AND Room_Number = ?")) {
@@ -366,10 +403,9 @@ public class HotelAppDAO {
                 }
             }
             if (currentTypeId == null) {
-                throw new SQLException("Room '" + oldRoomNumber.trim() + "' not found in Hotel #" + hotelId + ".");
+                throw new SQLException("Room '" + oldRoomNumber.trim() + "' was not found in this hotel.");
             }
 
-            // Chan doi loai phong neu phong da co ban ghi Stays (tranh pha rang buoc R19/R20)
             if (currentTypeId != newTypeId) {
                 try (PreparedStatement ps = conn.prepareStatement(
                         "SELECT COUNT(*) FROM Stays WHERE Hotel_ID = ? AND Room_Number = ?")) {
@@ -377,7 +413,7 @@ public class HotelAppDAO {
                     ps.setString(2, oldRoomNumber.trim());
                     try (ResultSet rs = ps.executeQuery()) {
                         if (rs.next() && rs.getInt(1) > 0) {
-                            throw new SQLException("Cannot change Room Type because this room already has Stay history. You can still update its price, floor, or status.");
+                            throw new SQLException("Cannot change the room type because this room already has stay history. You can still update its room number, floor, price, or status.");
                         }
                     }
                 }
@@ -402,7 +438,6 @@ public class HotelAppDAO {
         }
     }
 
-    // Tinh don gia cho 1 dem cu the: RatePlan/HasRate (neu co) > Room.RoomPrice (neu co) > RoomType.BasePrice
     public BigDecimal resolveNightlyRate(Connection conn, int typeId, LocalDate nightDate,
                                          BigDecimal customRoomPrice, BigDecimal basePrice) throws SQLException {
         String sql = "SELECT hr.Price " +
@@ -550,6 +585,16 @@ public class HotelAppDAO {
 
     public int createReservation(int hotelId, int typeId, LocalDate startDate, LocalDate endDate,
                                  int noOfGuests, String docId, String guestName, String phone) throws SQLException {
+        if (guestName == null || guestName.trim().isEmpty()) {
+            throw new IllegalArgumentException("Please enter the guest's full name.");
+        }
+        if (startDate == null || endDate == null || !endDate.isAfter(startDate)) {
+            throw new IllegalArgumentException("Check-out date must be after check-in date.");
+        }
+        if (noOfGuests < 1) {
+            throw new IllegalArgumentException("Number of guests must be at least 1.");
+        }
+
         try (Connection conn = DatabaseConnection.getConnection()) {
             conn.setAutoCommit(false);
             try {
@@ -612,7 +657,7 @@ public class HotelAppDAO {
                             ps.executeUpdate();
                         }
                     } else if (ownerId != guestId) {
-                        throw new SQLException("Phone number '" + cleanPhone + "' already belongs to another guest.");
+                        throw new SQLException("Phone number '" + cleanPhone + "' is already registered to another guest.");
                     }
                 }
 
@@ -639,7 +684,7 @@ public class HotelAppDAO {
                 } catch (Exception ignored) {
                 }
                 if (ex instanceof SQLException) throw (SQLException) ex;
-                throw new SQLException(ex.getMessage(), ex);
+                throw new SQLException(friendlyDbMessage(ex), ex);
             } finally {
                 try {
                     conn.setAutoCommit(true);
@@ -681,58 +726,61 @@ public class HotelAppDAO {
     }
 
     public void deleteHotel(int hotelId) throws SQLException {
-    try (Connection conn = DatabaseConnection.getConnection()) {
-        ensureExtendedColumns(conn);
-        conn.setAutoCommit(false);
-        try {
-            try (PreparedStatement ps = conn.prepareStatement(
-                    "DELETE FROM RoomType WHERE Hotel_ID = ?")) {
-                ps.setInt(1, hotelId);
-                ps.executeUpdate();
-            }
-
-            try (PreparedStatement ps = conn.prepareStatement(
-                    "DELETE FROM Room WHERE Hotel_ID = ?")) {
-                ps.setInt(1, hotelId);
-                ps.executeUpdate();
-            }
-
-            try (PreparedStatement ps = conn.prepareStatement(
-                    "DELETE FROM Hotels WHERE Hotel_ID = ?")) {
-                ps.setInt(1, hotelId);
-                int deleted = ps.executeUpdate();
-                if (deleted == 0) {
-                    throw new SQLException("Hotel #" + hotelId + " not found.");
+        try (Connection conn = DatabaseConnection.getConnection()) {
+            ensureExtendedColumns(conn);
+            conn.setAutoCommit(false);
+            try {
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "DELETE FROM RoomType WHERE Hotel_ID = ?")) {
+                    ps.setInt(1, hotelId);
+                    ps.executeUpdate();
                 }
-            }
 
-            conn.commit();
-        } catch (SQLException ex) {
-            try {
-                conn.rollback();
-            } catch (Exception ignored) {
-            }
-            if (ex.getErrorCode() == 1451) {
-                throw new SQLException("Cannot delete this hotel because it still has Staff, Reservations, or Rooms linked to active stays/bookings.");
-            }
-            throw ex;
-        } finally {
-            try {
-                conn.setAutoCommit(true);
-            } catch (Exception ignored) {
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "DELETE FROM Room WHERE Hotel_ID = ?")) {
+                    ps.setInt(1, hotelId);
+                    ps.executeUpdate();
+                }
+
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "DELETE FROM Hotels WHERE Hotel_ID = ?")) {
+                    ps.setInt(1, hotelId);
+                    int deleted = ps.executeUpdate();
+                    if (deleted == 0) {
+                        throw new SQLException("Hotel #" + hotelId + " could not be found.");
+                    }
+                }
+
+                conn.commit();
+            } catch (SQLException ex) {
+                try {
+                    conn.rollback();
+                } catch (Exception ignored) {
+                }
+                if (ex.getErrorCode() == 1451) {
+                    throw new SQLException("Cannot delete this hotel because it still has staff, reservations, rooms, or stay records linked to it.");
+                }
+                throw ex;
+            } finally {
+                try {
+                    conn.setAutoCommit(true);
+                } catch (Exception ignored) {
+                }
             }
         }
     }
-}
 
     public void updateGuest(int guestId, String newDocId, String newName,
                             String oldPhone, String newPhone) throws SQLException {
+        if (newName == null || newName.trim().isEmpty()) {
+            throw new IllegalArgumentException("Guest name cannot be empty.");
+        }
         try (Connection conn = DatabaseConnection.getConnection()) {
             conn.setAutoCommit(false);
             try {
                 try (PreparedStatement ps = conn.prepareStatement(
                         "UPDATE Guests SET Doc_ID = ?, Name = ? WHERE Guest_ID = ?")) {
-                    ps.setString(1, newDocId.trim());
+                    ps.setString(1, newDocId == null ? "" : newDocId.trim());
                     ps.setString(2, newName.trim());
                     ps.setInt(3, guestId);
                     ps.executeUpdate();
@@ -786,7 +834,7 @@ public class HotelAppDAO {
                 } catch (Exception ignored) {
                 }
                 if (ex instanceof SQLException) throw (SQLException) ex;
-                throw new SQLException(ex.getMessage(), ex);
+                throw new SQLException(friendlyDbMessage(ex), ex);
             } finally {
                 try {
                     conn.setAutoCommit(true);
