@@ -48,7 +48,7 @@ public class HotelManagementUI {
 
     // ================= SHARED DATA FOR TAB 3 =================
     private final DefaultTableModel guestTableModel = new DefaultTableModel(
-            new Object[]{"Guest ID", "Doc ID", "Name", "Phone"}, 0) {
+            new Object[]{"Guest ID", "Doc ID", "Name", "Phone", "Stay Status", "Payment Status"}, 0) {
         @Override
         public boolean isCellEditable(int row, int column) {
             return false;
@@ -226,13 +226,10 @@ public class HotelManagementUI {
                         hotelSearchField.getText(), start, end, onlyAvailableBox.isSelected());
                 roomTableModel.setRowCount(0);
                 for (HotelAppDAO.RoomOption r : rooms) {
-                    String priceDisplay = HotelAppDAO.formatDotMoney(r.effectivePrice);
-                    if (r.customRoomPrice != null) {
-                        priceDisplay = priceDisplay + " *";
-                    }
                     roomTableModel.addRow(new Object[]{
                             r.hotelId, r.hotelName, r.roomNumber, r.floorNumber,
-                            r.typeId, r.roomTypeName, r.capacity, priceDisplay, r.roomStatus
+                            r.typeId, r.roomTypeName, r.capacity,
+                            HotelAppDAO.formatDotMoney(r.effectivePrice), r.roomStatus
                     });
                 }
                 if (rooms.isEmpty()) {
@@ -272,8 +269,8 @@ public class HotelManagementUI {
                 if (noOfGuests <= 0 || noOfGuests > capacity) {
                     throw new IllegalArgumentException("Number of guests must be between 1 and " + capacity + ".");
                 }
-                if (end.isBefore(start)) {
-                    throw new IllegalArgumentException("Check-out date cannot be before check-in date.");
+                if (!end.isAfter(start)) {
+                    throw new IllegalArgumentException("Check-out date must be after check-in date.");
                 }
 
                 int resId = dao.createReservation(hotelId, typeId, start, end, noOfGuests, docId, gName, phone);
@@ -336,7 +333,6 @@ public class HotelManagementUI {
 
         tab2HotelCombo = new JComboBox<>();
         tab2RoomTypeCombo = new JComboBox<>();
-        tab2HotelCombo.addActionListener(e -> reloadRoomTypesForSelectedHotel());
 
         // --- Left column: Add Hotel + Add Room Type ---
         JPanel hotelCard = new JPanel(new GridLayout(0, 2, 8, 8));
@@ -370,12 +366,11 @@ public class HotelManagementUI {
         });
 
         JPanel roomTypeCard = new JPanel(new GridLayout(0, 2, 8, 6));
-        roomTypeCard.setBorder(BorderFactory.createTitledBorder("Add Room Type / Special Extra Type"));
+        roomTypeCard.setBorder(BorderFactory.createTitledBorder("Add Room Type"));
         JTextField typeNameField = new JTextField(16);
         JTextField basePriceField = new JTextField("1.000.000", 16);
         attachDotMoneyFormatter(basePriceField);
         JTextField capacityField = new JTextField("2", 16);
-        JCheckBox onlyThisHotelBox = new JCheckBox("Extra only for selected Hotel", true);
         JButton saveTypeBtn = createButton("Save Room Type", new Color(92, 68, 156));
 
         roomTypeCard.add(new JLabel("Type Name:"));
@@ -384,8 +379,6 @@ public class HotelManagementUI {
         roomTypeCard.add(basePriceField);
         roomTypeCard.add(new JLabel("Capacity (1-5):"));
         roomTypeCard.add(capacityField);
-        roomTypeCard.add(new JLabel("Scope:"));
-        roomTypeCard.add(onlyThisHotelBox);
         roomTypeCard.add(new JLabel(""));
         roomTypeCard.add(saveTypeBtn);
 
@@ -398,14 +391,9 @@ public class HotelManagementUI {
                 }
                 basePriceField.setText(HotelAppDAO.formatDotMoney(price));
                 int cap = Integer.parseInt(capacityField.getText().trim());
-                ComboItem selectedHotel = (ComboItem) tab2HotelCombo.getSelectedItem();
-                if (onlyThisHotelBox.isSelected() && selectedHotel == null) {
-                    throw new IllegalArgumentException("Please select a Hotel on the right first.");
-                }
-                Integer targetHotelId = onlyThisHotelBox.isSelected() ? selectedHotel.id : null;
-                int typeId = dao.addRoomType(tName, price, cap, targetHotelId);
+                int typeId = dao.addRoomType(tName, price, cap);
                 typeNameField.setText("");
-                reloadRoomTypesForSelectedHotel();
+                reloadRoomTypes();
                 JOptionPane.showMessageDialog(container, "Room Type #" + typeId + " (" + tName + ") added.");
             } catch (Exception ex) {
                 JOptionPane.showMessageDialog(container, HotelAppDAO.friendlyDbMessage(ex), "Add Room Type Notice", JOptionPane.WARNING_MESSAGE);
@@ -422,8 +410,6 @@ public class HotelManagementUI {
         addRoomCard.setBorder(BorderFactory.createTitledBorder("Add Room(s) — Single / List (101, 102, 104) / Range (101-105)"));
         JTextField roomsPatternField = new JTextField("101-105", 14);
         JTextField floorNumberField = new JTextField("1", 14);
-        JTextField addRoomPriceField = new JTextField("", 14);
-        attachDotMoneyFormatter(addRoomPriceField);
         JComboBox<String> roomStatusCombo = new JComboBox<>(new String[]{"Available", "Occupied", "Maintenance"});
         JButton saveRoomsBtn = createButton("Save Room(s)", new Color(29, 78, 137));
         JButton deleteHotelBtn = createButton("Delete Hotel", new Color(174, 66, 66));
@@ -441,8 +427,6 @@ public class HotelManagementUI {
         addRoomCard.add(floorNumberField);
         addRoomCard.add(new JLabel("Room Type:"));
         addRoomCard.add(tab2RoomTypeCombo);
-        addRoomCard.add(new JLabel("Custom Price (blank = default):"));
-        addRoomCard.add(addRoomPriceField);
         addRoomCard.add(new JLabel("Status:"));
         addRoomCard.add(roomStatusCombo);
         addRoomCard.add(new JLabel(""));
@@ -456,7 +440,7 @@ public class HotelManagementUI {
             }
             int confirm = JOptionPane.showConfirmDialog(
                     container,
-                    "Delete hotel '" + selectedHotel.label + "'?\nRooms and extra room types belonging to this hotel will also be removed.",
+                    "Delete hotel '" + selectedHotel.label + "'?\nRooms in this hotel will also be removed.",
                     "Confirm Delete Hotel",
                     JOptionPane.YES_NO_OPTION
             );
@@ -480,12 +464,8 @@ public class HotelManagementUI {
                 }
                 int floor = Integer.parseInt(floorNumberField.getText().trim());
                 String st = String.valueOf(roomStatusCombo.getSelectedItem());
-                BigDecimal customPrice = HotelAppDAO.parseDotMoney(addRoomPriceField.getText());
-                if (customPrice != null) {
-                    addRoomPriceField.setText(HotelAppDAO.formatDotMoney(customPrice));
-                }
                 int added = dao.addRoomsByPattern(selectedHotel.id, floor, roomsPatternField.getText(),
-                        selectedType.id, st, customPrice);
+                        selectedType.id, st);
                 JOptionPane.showMessageDialog(container, "Saved " + added + " room(s) on Floor " + floor + ".");
             } catch (Exception ex) {
                 JOptionPane.showMessageDialog(container, HotelAppDAO.friendlyDbMessage(ex), "Add Room Notice", JOptionPane.WARNING_MESSAGE);
@@ -493,12 +473,10 @@ public class HotelManagementUI {
         });
 
         JPanel editRoomCard = new JPanel(new GridLayout(0, 2, 8, 6));
-        editRoomCard.setBorder(BorderFactory.createTitledBorder("Edit Existing Room (Number / Type / Price / Status)"));
+        editRoomCard.setBorder(BorderFactory.createTitledBorder("Edit Existing Room (Number / Type / Status)"));
         JTextField oldRoomField = new JTextField(12);
         JTextField newRoomField = new JTextField(12);
         JTextField editFloorField = new JTextField("1", 12);
-        JTextField editRoomPriceField = new JTextField("", 12);
-        attachDotMoneyFormatter(editRoomPriceField);
         JComboBox<String> editStatusCombo = new JComboBox<>(new String[]{"Available", "Occupied", "Maintenance"});
         JButton updateRoomBtn = createButton("Update Room", new Color(54, 91, 135));
 
@@ -508,8 +486,6 @@ public class HotelManagementUI {
         editRoomCard.add(newRoomField);
         editRoomCard.add(new JLabel("New Floor:"));
         editRoomCard.add(editFloorField);
-        editRoomCard.add(new JLabel("New Price (blank = default):"));
-        editRoomCard.add(editRoomPriceField);
         editRoomCard.add(new JLabel("New Status:"));
         editRoomCard.add(editStatusCombo);
         editRoomCard.add(new JLabel(""));
@@ -526,11 +502,7 @@ public class HotelManagementUI {
                 String newNo = newRoomField.getText().trim().isEmpty() ? oldNo : newRoomField.getText().trim();
                 int fl = Integer.parseInt(editFloorField.getText().trim());
                 String st = String.valueOf(editStatusCombo.getSelectedItem());
-                BigDecimal customPrice = HotelAppDAO.parseDotMoney(editRoomPriceField.getText());
-                if (customPrice != null) {
-                    editRoomPriceField.setText(HotelAppDAO.formatDotMoney(customPrice));
-                }
-                dao.updateRoom(selectedHotel.id, oldNo, newNo, fl, selectedType.id, st, customPrice);
+                dao.updateRoom(selectedHotel.id, oldNo, newNo, fl, selectedType.id, st);
                 JOptionPane.showMessageDialog(container, "Updated room " + oldNo + " -> " + newNo + ".");
             } catch (Exception ex) {
                 JOptionPane.showMessageDialog(container, HotelAppDAO.friendlyDbMessage(ex), "Update Room Notice", JOptionPane.WARNING_MESSAGE);
@@ -574,13 +546,11 @@ public class HotelManagementUI {
         return container;
     }
 
-    private void reloadRoomTypesForSelectedHotel() {
+    private void reloadRoomTypes() {
         if (tab2RoomTypeCombo == null) return;
         try {
-            ComboItem h = (ComboItem) tab2HotelCombo.getSelectedItem();
-            Integer hId = (h != null) ? h.id : null;
             tab2RoomTypeCombo.removeAllItems();
-            for (Map.Entry<Integer, String> entry : dao.getRoomTypesForHotel(hId).entrySet()) {
+            for (Map.Entry<Integer, String> entry : dao.getRoomTypes().entrySet()) {
                 tab2RoomTypeCombo.addItem(new ComboItem(entry.getKey(), entry.getValue()));
             }
         } catch (Exception ex) {
@@ -595,7 +565,7 @@ public class HotelManagementUI {
             for (Map.Entry<Integer, String> entry : dao.getHotels().entrySet()) {
                 tab2HotelCombo.addItem(new ComboItem(entry.getKey(), entry.getValue()));
             }
-            reloadRoomTypesForSelectedHotel();
+            reloadRoomTypes();
         } catch (Exception ex) {
             JOptionPane.showMessageDialog(null, HotelAppDAO.friendlyDbMessage(ex), "Hotel List Notice", JOptionPane.WARNING_MESSAGE);
         }
@@ -662,7 +632,9 @@ public class HotelManagementUI {
                 List<HotelAppDAO.GuestSummary> guests = dao.searchGuests(keywordField.getText());
                 guestTableModel.setRowCount(0);
                 for (HotelAppDAO.GuestSummary g : guests) {
-                    guestTableModel.addRow(new Object[]{g.guestId, g.docId, g.name, g.phone});
+                    guestTableModel.addRow(new Object[]{
+                            g.guestId, g.docId, g.name, g.phone, g.stayStatus, g.paymentStatus
+                    });
                 }
                 if (guests.isEmpty()) {
                     JOptionPane.showMessageDialog(panel, "No guests matched your search.");
@@ -690,7 +662,9 @@ public class HotelManagementUI {
                 List<HotelAppDAO.GuestSummary> guests = dao.searchGuests(keywordField.getText());
                 guestTableModel.setRowCount(0);
                 for (HotelAppDAO.GuestSummary g : guests) {
-                    guestTableModel.addRow(new Object[]{g.guestId, g.docId, g.name, g.phone});
+                    guestTableModel.addRow(new Object[]{
+                            g.guestId, g.docId, g.name, g.phone, g.stayStatus, g.paymentStatus
+                    });
                 }
             } catch (Exception ex) {
                 JOptionPane.showMessageDialog(panel, HotelAppDAO.friendlyDbMessage(ex), "Update Guest Notice", JOptionPane.WARNING_MESSAGE);
@@ -866,19 +840,17 @@ public class HotelManagementUI {
         int mRow = reservationTable.convertRowIndexToModel(row);
         long resId = ((Number) reservationTableModel.getValueAt(mRow, 0)).longValue();
         try (Connection conn = DatabaseConnection.getConnection()) {
-            dao.ensureExtendedColumns(conn);
             long stayId, invoiceId;
             int hotelId, typeId;
             String roomNum;
             LocalDate checkInDate;
-            BigDecimal basePrice, customRoomPrice;
+            BigDecimal basePrice;
             try (PreparedStatement ps = conn.prepareStatement(
                     "SELECT s.StayID, s.Invoice_ID, s.Hotel_ID, s.Room_Number, s.CheckIn, " +
-                            "r.TypeID, rt.BasePrice, rm.RoomPrice " +
+                            "r.TypeID, rt.BasePrice " +
                             "FROM Stays s " +
                             "JOIN Reservation r ON s.Reservation_ID = r.Reservation_ID " +
                             "JOIN RoomType rt ON r.TypeID = rt.TypeID " +
-                            "LEFT JOIN Room rm ON s.Hotel_ID = rm.Hotel_ID AND s.Room_Number = rm.Room_Number " +
                             "WHERE s.Reservation_ID = ? AND s.Checkout IS NULL")) {
                 ps.setLong(1, resId);
                 try (ResultSet rs = ps.executeQuery()) {
@@ -893,7 +865,6 @@ public class HotelManagementUI {
                     roomNum = rs.getString("Room_Number");
                     checkInDate = rs.getDate("CheckIn").toLocalDate();
                     basePrice = rs.getBigDecimal("BasePrice");
-                    customRoomPrice = rs.getBigDecimal("RoomPrice");
                 }
             }
 
@@ -901,7 +872,7 @@ public class HotelManagementUI {
             Map<BigDecimal, Integer> rateToNights = new LinkedHashMap<>();
             for (long i = 0; i < nights; i++) {
                 LocalDate night = checkInDate.plusDays(i);
-                BigDecimal nightlyRate = dao.resolveNightlyRate(conn, typeId, night, customRoomPrice, basePrice);
+                BigDecimal nightlyRate = dao.resolveNightlyRate(conn, typeId, night, basePrice);
                 rateToNights.put(nightlyRate, rateToNights.getOrDefault(nightlyRate, 0) + 1);
             }
 
