@@ -23,7 +23,7 @@ public class HotelManagementUI {
 
     private final HotelAppDAO dao = new HotelAppDAO();
 
-    // ================= DU LIEU CHUNG CHO TAB 1 =================
+    // ================= SHARED DATA FOR TAB 1 =================
     private final DefaultTableModel roomTableModel = new DefaultTableModel(
             new Object[]{"Hotel ID", "Hotel", "Room", "Floor", "Type ID", "Room Type", "Capacity", "Price", "Status"}, 0) {
         @Override
@@ -42,11 +42,11 @@ public class HotelManagementUI {
     };
     private final JTable reservationTable = new JTable(reservationTableModel);
 
-    // ================= DU LIEU CHUNG CHO TAB 2 =================
+    // ================= SHARED DATA FOR TAB 2 =================
     private JComboBox<ComboItem> tab2HotelCombo;
     private JComboBox<ComboItem> tab2RoomTypeCombo;
 
-    // ================= DU LIEU CHUNG CHO TAB 3 =================
+    // ================= SHARED DATA FOR TAB 3 =================
     private final DefaultTableModel guestTableModel = new DefaultTableModel(
             new Object[]{"Guest ID", "Doc ID", "Name", "Phone"}, 0) {
         @Override
@@ -117,7 +117,7 @@ public class HotelManagementUI {
 
     // =========================================================================
     // ================================ TAB 1 ==================================
-    // ============== TIM KHACH SAN, XEM PHONG, DAT PHONG, CHECK-OUT ===========
+    // ============== SEARCH HOTELS, VIEW ROOMS, BOOKING, CHECK-OUT ===========
     // =========================================================================
     private JPanel buildTab1SearchAndBooking() {
         JPanel panel = new JPanel(new BorderLayout(0, 10));
@@ -239,7 +239,7 @@ public class HotelManagementUI {
                     JOptionPane.showMessageDialog(panel, "No rooms matched your search.");
                 }
             } catch (Exception ex) {
-                JOptionPane.showMessageDialog(panel, ex.getMessage(), "Search Error", JOptionPane.WARNING_MESSAGE);
+                JOptionPane.showMessageDialog(panel, HotelAppDAO.friendlyDbMessage(ex), "Search Notice", JOptionPane.WARNING_MESSAGE);
             }
         });
 
@@ -255,7 +255,7 @@ public class HotelManagementUI {
                 int modelRow = roomTable.convertRowIndexToModel(row);
                 String status = String.valueOf(roomTableModel.getValueAt(modelRow, 8));
                 if (!"Available".equalsIgnoreCase(status)) {
-                    throw new IllegalArgumentException("Selected room is not Available (" + status + ").");
+                    throw new IllegalArgumentException("This room is currently '" + status + "' and cannot be booked.");
                 }
                 int hotelId = ((Number) roomTableModel.getValueAt(modelRow, 0)).intValue();
                 int typeId = ((Number) roomTableModel.getValueAt(modelRow, 4)).intValue();
@@ -268,19 +268,19 @@ public class HotelManagementUI {
                 LocalDate start = LocalDate.parse(checkInField.getText().trim());
                 LocalDate end = LocalDate.parse(checkOutField.getText().trim());
 
-                if (gName.isEmpty()) throw new IllegalArgumentException("Guest Name is required.");
+                if (gName.isEmpty()) throw new IllegalArgumentException("Please enter the guest's name.");
                 if (noOfGuests <= 0 || noOfGuests > capacity) {
-                    throw new IllegalArgumentException("Guests must be between 1 and " + capacity + ".");
+                    throw new IllegalArgumentException("Number of guests must be between 1 and " + capacity + ".");
                 }
                 if (end.isBefore(start)) {
                     throw new IllegalArgumentException("Check-out date cannot be before check-in date.");
                 }
 
                 int resId = dao.createReservation(hotelId, typeId, start, end, noOfGuests, docId, gName, phone);
-                JOptionPane.showMessageDialog(panel, "Created Reservation #" + resId + " successfully.");
+                JOptionPane.showMessageDialog(panel, "Reservation #" + resId + " created successfully.");
                 loadReservationsTable();
             } catch (Exception ex) {
-                JOptionPane.showMessageDialog(panel, ex.getMessage(), "Booking Error", JOptionPane.WARNING_MESSAGE);
+                JOptionPane.showMessageDialog(panel, HotelAppDAO.friendlyDbMessage(ex), "Booking Notice", JOptionPane.WARNING_MESSAGE);
             }
         });
 
@@ -298,7 +298,7 @@ public class HotelManagementUI {
             List<HotelAppDAO.CheckoutAlertRoom> alerts = dao.getRoomsDueOrOverdueCheckout(hotelKeyword);
             if (alerts.isEmpty()) {
                 JOptionPane.showMessageDialog(null,
-                        "No active rooms are due today or overdue for check-out.",
+                        "No active guests are due today or overdue for check-out.",
                         "Check-Out Status", JOptionPane.INFORMATION_MESSAGE);
                 return;
             }
@@ -321,15 +321,15 @@ public class HotelManagementUI {
             sp.setPreferredSize(new Dimension(780, 260));
             JOptionPane.showMessageDialog(null, sp, "Rooms Due / Overdue Check-Out", JOptionPane.WARNING_MESSAGE);
         } catch (Exception ex) {
-            JOptionPane.showMessageDialog(null, ex.getMessage(), "Check-Out Alert Error", JOptionPane.WARNING_MESSAGE);
+            JOptionPane.showMessageDialog(null, HotelAppDAO.friendlyDbMessage(ex), "Check-Out Alert Notice", JOptionPane.WARNING_MESSAGE);
         }
     }
 
     // =========================================================================
     // ================================ TAB 2 ==================================
-    // =========== THEM KHACH SAN, LOAI PHONG, TAO PHONG & EDIT PHONG =========
+    // =========== ADD HOTEL, ROOM TYPE, ROOMS & EDIT EXISTING ROOM ============
     // =========================================================================
-   private JPanel buildTab2AddEditHotelAndRoom() {
+    private JPanel buildTab2AddEditHotelAndRoom() {
         JPanel container = new JPanel(new GridLayout(1, 2, 18, 0));
         container.setBorder(BorderFactory.createEmptyBorder(14, 10, 14, 10));
         container.setOpaque(false);
@@ -338,7 +338,7 @@ public class HotelManagementUI {
         tab2RoomTypeCombo = new JComboBox<>();
         tab2HotelCombo.addActionListener(e -> reloadRoomTypesForSelectedHotel());
 
-        // --- Cot trai Tab 2: Them Hotel + Them RoomType (co pham vi rieng cho 1 Hotel) ---
+        // --- Left column: Add Hotel + Add Room Type ---
         JPanel hotelCard = new JPanel(new GridLayout(0, 2, 8, 8));
         hotelCard.setBorder(BorderFactory.createTitledBorder("Add New Hotel"));
         JTextField hotelNameField = new JTextField(18);
@@ -365,7 +365,7 @@ public class HotelManagementUI {
                 reloadTab2Combos();
                 JOptionPane.showMessageDialog(container, "Hotel added with ID #" + id + ".");
             } catch (Exception ex) {
-                JOptionPane.showMessageDialog(container, ex.getMessage(), "Add Hotel Error", JOptionPane.WARNING_MESSAGE);
+                JOptionPane.showMessageDialog(container, HotelAppDAO.friendlyDbMessage(ex), "Add Hotel Notice", JOptionPane.WARNING_MESSAGE);
             }
         });
 
@@ -408,7 +408,7 @@ public class HotelManagementUI {
                 reloadRoomTypesForSelectedHotel();
                 JOptionPane.showMessageDialog(container, "Room Type #" + typeId + " (" + tName + ") added.");
             } catch (Exception ex) {
-                JOptionPane.showMessageDialog(container, ex.getMessage(), "Add Room Type Error", JOptionPane.WARNING_MESSAGE);
+                JOptionPane.showMessageDialog(container, HotelAppDAO.friendlyDbMessage(ex), "Add Room Type Notice", JOptionPane.WARNING_MESSAGE);
             }
         });
 
@@ -417,7 +417,7 @@ public class HotelManagementUI {
         leftStack.add(hotelCard);
         leftStack.add(roomTypeCard);
 
-        // --- Cot phai Tab 2: Them phong (gia rieng tung hotel) + Edit phong + Tao nhanh nhieu tang ---
+        // --- Right column: Hotel selector + Delete Hotel + Add Rooms + Edit Room + Quick Generate ---
         JPanel addRoomCard = new JPanel(new GridLayout(0, 2, 8, 6));
         addRoomCard.setBorder(BorderFactory.createTitledBorder("Add Room(s) — Single / List (101, 102, 104) / Range (101-105)"));
         JTextField roomsPatternField = new JTextField("101-105", 14);
@@ -456,7 +456,7 @@ public class HotelManagementUI {
             }
             int confirm = JOptionPane.showConfirmDialog(
                     container,
-                    "Delete hotel '" + selectedHotel.label + "'?\nRooms and Extra room types belonging to this hotel will also be removed.",
+                    "Delete hotel '" + selectedHotel.label + "'?\nRooms and extra room types belonging to this hotel will also be removed.",
                     "Confirm Delete Hotel",
                     JOptionPane.YES_NO_OPTION
             );
@@ -466,7 +466,7 @@ public class HotelManagementUI {
                     reloadTab2Combos();
                     JOptionPane.showMessageDialog(container, "Hotel deleted successfully.");
                 } catch (Exception ex) {
-                    JOptionPane.showMessageDialog(container, ex.getMessage(), "Delete Hotel Error", JOptionPane.WARNING_MESSAGE);
+                    JOptionPane.showMessageDialog(container, HotelAppDAO.friendlyDbMessage(ex), "Delete Hotel Notice", JOptionPane.WARNING_MESSAGE);
                 }
             }
         });
@@ -488,7 +488,7 @@ public class HotelManagementUI {
                         selectedType.id, st, customPrice);
                 JOptionPane.showMessageDialog(container, "Saved " + added + " room(s) on Floor " + floor + ".");
             } catch (Exception ex) {
-                JOptionPane.showMessageDialog(container, ex.getMessage(), "Add Room Error", JOptionPane.WARNING_MESSAGE);
+                JOptionPane.showMessageDialog(container, HotelAppDAO.friendlyDbMessage(ex), "Add Room Notice", JOptionPane.WARNING_MESSAGE);
             }
         });
 
@@ -533,7 +533,7 @@ public class HotelManagementUI {
                 dao.updateRoom(selectedHotel.id, oldNo, newNo, fl, selectedType.id, st, customPrice);
                 JOptionPane.showMessageDialog(container, "Updated room " + oldNo + " -> " + newNo + ".");
             } catch (Exception ex) {
-                JOptionPane.showMessageDialog(container, ex.getMessage(), "Update Room Error", JOptionPane.WARNING_MESSAGE);
+                JOptionPane.showMessageDialog(container, HotelAppDAO.friendlyDbMessage(ex), "Update Room Notice", JOptionPane.WARNING_MESSAGE);
             }
         });
 
@@ -559,7 +559,7 @@ public class HotelManagementUI {
                 int created = dao.generateRoomsForHotel(selectedHotel.id, floors, perFloor);
                 JOptionPane.showMessageDialog(container, "Generated " + created + " room(s).");
             } catch (Exception ex) {
-                JOptionPane.showMessageDialog(container, ex.getMessage(), "Generate Error", JOptionPane.WARNING_MESSAGE);
+                JOptionPane.showMessageDialog(container, HotelAppDAO.friendlyDbMessage(ex), "Generate Notice", JOptionPane.WARNING_MESSAGE);
             }
         });
 
@@ -584,7 +584,7 @@ public class HotelManagementUI {
                 tab2RoomTypeCombo.addItem(new ComboItem(entry.getKey(), entry.getValue()));
             }
         } catch (Exception ex) {
-            JOptionPane.showMessageDialog(null, ex.getMessage(), "Load Room Type Error", JOptionPane.WARNING_MESSAGE);
+            JOptionPane.showMessageDialog(null, HotelAppDAO.friendlyDbMessage(ex), "Room Type Notice", JOptionPane.WARNING_MESSAGE);
         }
     }
 
@@ -597,13 +597,13 @@ public class HotelManagementUI {
             }
             reloadRoomTypesForSelectedHotel();
         } catch (Exception ex) {
-            JOptionPane.showMessageDialog(null, ex.getMessage(), "Load Combo Error", JOptionPane.WARNING_MESSAGE);
+            JOptionPane.showMessageDialog(null, HotelAppDAO.friendlyDbMessage(ex), "Hotel List Notice", JOptionPane.WARNING_MESSAGE);
         }
     }
 
     // =========================================================================
     // ================================ TAB 3 ==================================
-    // =================== TRA CUU & SUA THONG TIN KHACH HANG ==================
+    // ===================== GUEST LOOKUP & EDIT INFO ========================
     // =========================================================================
     private JPanel buildTab3GuestLookupAndEdit() {
         JPanel panel = new JPanel(new BorderLayout(0, 12));
@@ -665,10 +665,10 @@ public class HotelManagementUI {
                     guestTableModel.addRow(new Object[]{g.guestId, g.docId, g.name, g.phone});
                 }
                 if (guests.isEmpty()) {
-                    JOptionPane.showMessageDialog(panel, "No guests found.");
+                    JOptionPane.showMessageDialog(panel, "No guests matched your search.");
                 }
             } catch (Exception ex) {
-                JOptionPane.showMessageDialog(panel, ex.getMessage(), "Search Guest Error", JOptionPane.WARNING_MESSAGE);
+                JOptionPane.showMessageDialog(panel, HotelAppDAO.friendlyDbMessage(ex), "Search Guest Notice", JOptionPane.WARNING_MESSAGE);
             }
         });
 
@@ -693,7 +693,7 @@ public class HotelManagementUI {
                     guestTableModel.addRow(new Object[]{g.guestId, g.docId, g.name, g.phone});
                 }
             } catch (Exception ex) {
-                JOptionPane.showMessageDialog(panel, ex.getMessage(), "Update Guest Error", JOptionPane.WARNING_MESSAGE);
+                JOptionPane.showMessageDialog(panel, HotelAppDAO.friendlyDbMessage(ex), "Update Guest Notice", JOptionPane.WARNING_MESSAGE);
             }
         });
 
@@ -703,7 +703,7 @@ public class HotelManagementUI {
         return panel;
     }
 
-    // ================= CAC HAM HO TRO DAT PHONG / CHECK-IN / CHECK-OUT =================
+    // ================= RESERVATION / CHECK-IN / CHECK-OUT / PAYMENT HELPERS =================
     private void attachDotMoneyFormatter(JTextField field) {
         field.addFocusListener(new FocusAdapter() {
             @Override
@@ -746,7 +746,7 @@ public class HotelManagementUI {
                 });
             }
         } catch (Exception ex) {
-            JOptionPane.showMessageDialog(null, ex.getMessage(), "Error", JOptionPane.WARNING_MESSAGE);
+            JOptionPane.showMessageDialog(null, HotelAppDAO.friendlyDbMessage(ex), "Reservations Notice", JOptionPane.WARNING_MESSAGE);
         }
     }
 
@@ -761,14 +761,29 @@ public class HotelManagementUI {
         try (Connection conn = DatabaseConnection.getConnection()) {
             int hotelId;
             int typeId;
-            try (PreparedStatement ps = conn.prepareStatement("SELECT Hotel_ID, TypeID FROM Reservation WHERE Reservation_ID = ?")) {
+            String currentStatus;
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT Hotel_ID, TypeID, BookingStatus FROM Reservation WHERE Reservation_ID = ?")) {
                 ps.setLong(1, resId);
                 try (ResultSet rs = ps.executeQuery()) {
-                    if (!rs.next()) return;
+                    if (!rs.next()) {
+                        JOptionPane.showMessageDialog(null, "Reservation #" + resId + " was not found.");
+                        return;
+                    }
                     hotelId = rs.getInt("Hotel_ID");
                     typeId = rs.getInt("TypeID");
+                    currentStatus = rs.getString("BookingStatus");
                 }
             }
+            if ("CheckedIn".equalsIgnoreCase(currentStatus)) {
+                JOptionPane.showMessageDialog(null, "This reservation has already been checked in.");
+                return;
+            }
+            if ("CheckedOut".equalsIgnoreCase(currentStatus) || "Cancelled".equalsIgnoreCase(currentStatus)) {
+                JOptionPane.showMessageDialog(null, "Cannot check in a reservation with status '" + currentStatus + "'.");
+                return;
+            }
+
             List<String> rooms = new ArrayList<>();
             try (PreparedStatement ps = conn.prepareStatement(
                     "SELECT Room_Number FROM Room WHERE Hotel_ID = ? AND TypeID = ? AND RoomStatus = 'Available' ORDER BY Room_Number")) {
@@ -779,10 +794,10 @@ public class HotelManagementUI {
                 }
             }
             if (rooms.isEmpty()) {
-                JOptionPane.showMessageDialog(null, "No Available room for this reservation.");
+                JOptionPane.showMessageDialog(null, "No available room found for this reservation.");
                 return;
             }
-            String roomNum = (String) JOptionPane.showInputDialog(null, "Pick a room:", "Check-In",
+            String roomNum = (String) JOptionPane.showInputDialog(null, "Choose a room to assign:", "Check-In",
                     JOptionPane.PLAIN_MESSAGE, null, rooms.toArray(), rooms.get(0));
             if (roomNum == null) return;
 
@@ -824,15 +839,21 @@ public class HotelManagementUI {
                 }
                 conn.commit();
                 loadReservationsTable();
-                JOptionPane.showMessageDialog(null, "Checked-In to Room " + roomNum + ".");
-            } catch (Exception ex) {
-                conn.rollback();
+                JOptionPane.showMessageDialog(null, "Checked in successfully to Room " + roomNum + ".");
+            } catch (SQLException ex) {
+                try {
+                    conn.rollback();
+                } catch (Exception ignored) {
+                }
                 throw ex;
             } finally {
-                conn.setAutoCommit(true);
+                try {
+                    conn.setAutoCommit(true);
+                } catch (Exception ignored) {
+                }
             }
         } catch (Exception ex) {
-            JOptionPane.showMessageDialog(null, ex.getMessage(), "Check-In Error", JOptionPane.WARNING_MESSAGE);
+            JOptionPane.showMessageDialog(null, HotelAppDAO.friendlyDbMessage(ex), "Check-In Notice", JOptionPane.WARNING_MESSAGE);
         }
     }
 
@@ -862,7 +883,7 @@ public class HotelManagementUI {
                 ps.setLong(1, resId);
                 try (ResultSet rs = ps.executeQuery()) {
                     if (!rs.next()) {
-                        JOptionPane.showMessageDialog(null, "No active stay for Reservation #" + resId);
+                        JOptionPane.showMessageDialog(null, "No active stay found for Reservation #" + resId + ".");
                         return;
                     }
                     stayId = rs.getLong("StayID");
@@ -876,7 +897,6 @@ public class HotelManagementUI {
                 }
             }
 
-            // Tinh tien theo tung dem (RatePlan/HasRate > RoomPrice > BasePrice) va gom cac dem cung don gia
             long nights = Math.max(1L, ChronoUnit.DAYS.between(checkInDate, LocalDate.now()));
             Map<BigDecimal, Integer> rateToNights = new LinkedHashMap<>();
             for (long i = 0; i < nights; i++) {
@@ -927,21 +947,54 @@ public class HotelManagementUI {
                     }
                 }
 
-                try (PreparedStatement ps = conn.prepareStatement("UPDATE Invoices SET Status = 'Unpaid' WHERE Invoice_ID = ?")) {
+                BigDecimal totalInvoice = BigDecimal.ZERO;
+                try (PreparedStatement ps = conn.prepareStatement("SELECT COALESCE(SUM(Amount), 0) FROM InvoiceLine WHERE Invoice_ID = ?")) {
                     ps.setLong(1, invoiceId);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (rs.next()) totalInvoice = rs.getBigDecimal(1);
+                    }
+                }
+                BigDecimal totalPaid = BigDecimal.ZERO;
+                try (PreparedStatement ps = conn.prepareStatement("SELECT COALESCE(SUM(Amount), 0) FROM Payment WHERE Invoice_ID = ?")) {
+                    ps.setLong(1, invoiceId);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (rs.next()) totalPaid = rs.getBigDecimal(1);
+                    }
+                }
+
+                String invoiceStatus;
+                if (totalPaid.compareTo(totalInvoice) >= 0) {
+                    invoiceStatus = "Paid";
+                } else if (totalPaid.compareTo(BigDecimal.ZERO) > 0) {
+                    invoiceStatus = "PartiallyPaid";
+                } else {
+                    invoiceStatus = "Unpaid";
+                }
+
+                try (PreparedStatement ps = conn.prepareStatement("UPDATE Invoices SET Status = ? WHERE Invoice_ID = ?")) {
+                    ps.setString(1, invoiceStatus);
+                    ps.setLong(2, invoiceId);
                     ps.executeUpdate();
                 }
                 conn.commit();
                 loadReservationsTable();
-                JOptionPane.showMessageDialog(null, "Checked-Out (" + nights + " night(s)). Total: " + HotelAppDAO.formatDotMoney(grandRoomTotal));
+                JOptionPane.showMessageDialog(null,
+                        "Checked out successfully (" + nights + " night(s)). Room total: " + HotelAppDAO.formatDotMoney(grandRoomTotal)
+                                + "\nInvoice status: " + invoiceStatus);
             } catch (Exception ex) {
-                conn.rollback();
+                try {
+                    conn.rollback();
+                } catch (Exception ignored) {
+                }
                 throw ex;
             } finally {
-                conn.setAutoCommit(true);
+                try {
+                    conn.setAutoCommit(true);
+                } catch (Exception ignored) {
+                }
             }
         } catch (Exception ex) {
-            JOptionPane.showMessageDialog(null, ex.getMessage(), "Check-Out Error", JOptionPane.WARNING_MESSAGE);
+            JOptionPane.showMessageDialog(null, HotelAppDAO.friendlyDbMessage(ex), "Check-Out Notice", JOptionPane.WARNING_MESSAGE);
         }
     }
 
@@ -953,13 +1006,15 @@ public class HotelManagementUI {
         }
         int mRow = reservationTable.convertRowIndexToModel(row);
         long resId = ((Number) reservationTableModel.getValueAt(mRow, 0)).longValue();
+        String bookingStatus = String.valueOf(reservationTableModel.getValueAt(mRow, 7));
+
         try (Connection conn = DatabaseConnection.getConnection()) {
             long invoiceId;
             try (PreparedStatement ps = conn.prepareStatement("SELECT Invoice_ID FROM Stays WHERE Reservation_ID = ?")) {
                 ps.setLong(1, resId);
                 try (ResultSet rs = ps.executeQuery()) {
                     if (!rs.next()) {
-                        JOptionPane.showMessageDialog(null, "No invoice found for Reservation #" + resId);
+                        JOptionPane.showMessageDialog(null, "No stay or invoice found for Reservation #" + resId + ". Please check in first.");
                         return;
                     }
                     invoiceId = rs.getLong("Invoice_ID");
@@ -980,16 +1035,21 @@ public class HotelManagementUI {
             }
             BigDecimal remaining = total.subtract(paid);
             if (remaining.compareTo(BigDecimal.ZERO) <= 0) {
-                JOptionPane.showMessageDialog(null, "Invoice already paid.");
+                if ("CheckedIn".equalsIgnoreCase(bookingStatus) && total.compareTo(BigDecimal.ZERO) == 0) {
+                    JOptionPane.showMessageDialog(null,
+                            "Room charges are calculated at check-out. Please check out this reservation first before taking final payment.");
+                } else {
+                    JOptionPane.showMessageDialog(null, "This invoice has already been paid in full.");
+                }
                 return;
             }
             String formattedRemaining = HotelAppDAO.formatDotMoney(remaining);
             String input = JOptionPane.showInputDialog(null,
-                    "Remaining: " + formattedRemaining + "\nEnter payment amount:", formattedRemaining);
+                    "Remaining balance: " + formattedRemaining + "\nEnter payment amount:", formattedRemaining);
             if (input == null) return;
             BigDecimal amount = HotelAppDAO.parseDotMoney(input);
             if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0 || amount.compareTo(remaining) > 0) {
-                throw new IllegalArgumentException("Invalid payment amount.");
+                throw new IllegalArgumentException("Please enter a valid amount between 1 and " + formattedRemaining + ".");
             }
             conn.setAutoCommit(false);
             try {
@@ -1012,15 +1072,22 @@ public class HotelManagementUI {
                     ps.executeUpdate();
                 }
                 conn.commit();
-                JOptionPane.showMessageDialog(null, "Payment recorded. Invoice status: " + newStatus);
+                loadReservationsTable();
+                JOptionPane.showMessageDialog(null, "Payment recorded successfully. Invoice status: " + newStatus);
             } catch (Exception ex) {
-                conn.rollback();
+                try {
+                    conn.rollback();
+                } catch (Exception ignored) {
+                }
                 throw ex;
             } finally {
-                conn.setAutoCommit(true);
+                try {
+                    conn.setAutoCommit(true);
+                } catch (Exception ignored) {
+                }
             }
         } catch (Exception ex) {
-            JOptionPane.showMessageDialog(null, ex.getMessage(), "Payment Error", JOptionPane.WARNING_MESSAGE);
+            JOptionPane.showMessageDialog(null, HotelAppDAO.friendlyDbMessage(ex), "Payment Notice", JOptionPane.WARNING_MESSAGE);
         }
     }
 
@@ -1033,15 +1100,16 @@ public class HotelManagementUI {
         int mRow = reservationTable.convertRowIndexToModel(row);
         long resId = ((Number) reservationTableModel.getValueAt(mRow, 0)).longValue();
         int confirm = JOptionPane.showConfirmDialog(null,
-                "Delete Reservation #" + resId + "?", "Confirm", JOptionPane.YES_NO_OPTION);
+                "Delete Reservation #" + resId + "?", "Confirm Delete", JOptionPane.YES_NO_OPTION);
         if (confirm == JOptionPane.YES_OPTION) {
             try (Connection conn = DatabaseConnection.getConnection();
                  PreparedStatement ps = conn.prepareStatement("DELETE FROM Reservation WHERE Reservation_ID = ?")) {
                 ps.setLong(1, resId);
                 ps.executeUpdate();
                 loadReservationsTable();
+                JOptionPane.showMessageDialog(null, "Reservation #" + resId + " deleted.");
             } catch (Exception ex) {
-                JOptionPane.showMessageDialog(null, ex.getMessage(), "Delete Error", JOptionPane.WARNING_MESSAGE);
+                JOptionPane.showMessageDialog(null, HotelAppDAO.friendlyDbMessage(ex), "Delete Notice", JOptionPane.WARNING_MESSAGE);
             }
         }
     }
