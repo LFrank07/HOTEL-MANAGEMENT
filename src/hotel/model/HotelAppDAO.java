@@ -1,8 +1,5 @@
 package hotel.model;
 
-import java.text.DecimalFormat;
-import java.text.DecimalFormatSymbols;
-import java.util.Locale;
 import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.Date;
@@ -10,7 +7,10 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.text.DecimalFormat;
+import java.text.DecimalFormatSymbols;
 import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -18,8 +18,6 @@ import java.util.Locale;
 import java.util.Map;
 
 public class HotelAppDAO {
-
-    private volatile boolean schemaColumnsChecked = false;
 
     public static class RoomOption {
         public final int hotelId;
@@ -29,14 +27,12 @@ public class HotelAppDAO {
         public final int typeId;
         public final String roomTypeName;
         public final int capacity;
-        public final BigDecimal roomTypeBasePrice;
-        public final BigDecimal customRoomPrice;
         public final BigDecimal effectivePrice;
         public final String roomStatus;
 
         public RoomOption(int hotelId, String hotelName, String roomNumber, int floorNumber,
                           int typeId, String roomTypeName, int capacity,
-                          BigDecimal roomTypeBasePrice, BigDecimal customRoomPrice, String roomStatus) {
+                          BigDecimal effectivePrice, String roomStatus) {
             this.hotelId = hotelId;
             this.hotelName = hotelName;
             this.roomNumber = roomNumber;
@@ -44,9 +40,7 @@ public class HotelAppDAO {
             this.typeId = typeId;
             this.roomTypeName = roomTypeName;
             this.capacity = capacity;
-            this.roomTypeBasePrice = roomTypeBasePrice;
-            this.customRoomPrice = customRoomPrice;
-            this.effectivePrice = (customRoomPrice != null) ? customRoomPrice : roomTypeBasePrice;
+            this.effectivePrice = effectivePrice;
             this.roomStatus = roomStatus;
         }
     }
@@ -56,12 +50,21 @@ public class HotelAppDAO {
         public final String docId;
         public final String name;
         public final String phone;
+        public final String stayStatus;
+        public final String paymentStatus;
 
         public GuestSummary(int guestId, String docId, String name, String phone) {
+            this(guestId, docId, name, phone, "No Stay", "N/A");
+        }
+
+        public GuestSummary(int guestId, String docId, String name, String phone,
+                            String stayStatus, String paymentStatus) {
             this.guestId = guestId;
             this.docId = docId;
             this.name = name;
             this.phone = phone;
+            this.stayStatus = stayStatus;
+            this.paymentStatus = paymentStatus;
         }
     }
 
@@ -136,36 +139,6 @@ public class HotelAppDAO {
         return raw;
     }
 
-    public void ensureExtendedColumns(Connection conn) throws SQLException {
-        if (schemaColumnsChecked) return;
-        synchronized (this) {
-            if (schemaColumnsChecked) return;
-            if (!columnExists(conn, "Room", "RoomPrice")) {
-                try (Statement st = conn.createStatement()) {
-                    st.executeUpdate("ALTER TABLE Room ADD COLUMN RoomPrice DECIMAL(12,2) NULL");
-                }
-            }
-            if (!columnExists(conn, "RoomType", "Hotel_ID")) {
-                try (Statement st = conn.createStatement()) {
-                    st.executeUpdate("ALTER TABLE RoomType ADD COLUMN Hotel_ID INT NULL");
-                }
-            }
-            schemaColumnsChecked = true;
-        }
-    }
-
-    private boolean columnExists(Connection conn, String tableName, String columnName) throws SQLException {
-        String sql = "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS " +
-                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?";
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setString(1, tableName);
-            ps.setString(2, columnName);
-            try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() && rs.getInt(1) > 0;
-            }
-        }
-    }
-
     private int nextId(Connection conn, String table, String idColumn) throws SQLException {
         String sql = "SELECT COALESCE(MAX(" + idColumn + "), 0) + 1 FROM " + table;
         try (Statement st = conn.createStatement();
@@ -194,66 +167,40 @@ public class HotelAppDAO {
     }
 
     public void ensureDefaultRoomTypes() throws SQLException {
-        try (Connection conn = DatabaseConnection.getConnection()) {
-            ensureExtendedColumns(conn);
-            try (Statement st = conn.createStatement();
-                 ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM RoomType")) {
-                if (rs.next() && rs.getInt(1) == 0) {
-                    String sql = "INSERT INTO RoomType (TypeID, Name, BasePrice, Capacity, Hotel_ID) VALUES " +
-                            "(1, 'Standard Single', 500000.00, 1, NULL), " +
-                            "(2, 'Standard Double', 800000.00, 2, NULL), " +
-                            "(3, 'Superior Twin',   1100000.00, 2, NULL), " +
-                            "(4, 'Deluxe Family',   1600000.00, 4, NULL), " +
-                            "(5, 'Executive Suite', 2500000.00, 5, NULL)";
-                    st.executeUpdate(sql);
-                }
+        try (Connection conn = DatabaseConnection.getConnection();
+             Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM RoomType")) {
+            if (rs.next() && rs.getInt(1) == 0) {
+                String sql = "INSERT INTO RoomType (TypeID, Name, BasePrice, Capacity) VALUES " +
+                        "(1, 'Standard Single', 500000.00, 1), " +
+                        "(2, 'Standard Double', 800000.00, 2), " +
+                        "(3, 'Superior Twin',   1100000.00, 2), " +
+                        "(4, 'Deluxe Family',   1600000.00, 4), " +
+                        "(5, 'Executive Suite', 2500000.00, 5)";
+                st.executeUpdate(sql);
             }
         }
     }
 
-    // Only load shared room types (Hotel_ID IS NULL) plus room types scoped to the selected hotel
-    public Map<Integer, String> getRoomTypesForHotel(Integer hotelId) throws SQLException {
+    public Map<Integer, String> getRoomTypes() throws SQLException {
         ensureDefaultRoomTypes();
         Map<Integer, String> map = new LinkedHashMap<>();
-        try (Connection conn = DatabaseConnection.getConnection()) {
-            ensureExtendedColumns(conn);
-            if (hotelId == null) {
-                String sql = "SELECT TypeID, Name, Capacity, BasePrice, Hotel_ID FROM RoomType " +
-                        "WHERE Hotel_ID IS NULL ORDER BY TypeID";
-                try (Statement st = conn.createStatement();
-                     ResultSet rs = st.executeQuery(sql)) {
-                    while (rs.next()) {
-                        int id = rs.getInt("TypeID");
-                        String name = rs.getString("Name") != null ? rs.getString("Name").trim() : "";
-                        int cap = rs.getInt("Capacity");
-                        BigDecimal price = rs.getBigDecimal("BasePrice");
-                        map.put(id, name + " (Max " + cap + " | " + formatDotMoney(price) + ")");
-                    }
-                }
-            } else {
-                String sql = "SELECT TypeID, Name, Capacity, BasePrice, Hotel_ID FROM RoomType " +
-                        "WHERE Hotel_ID IS NULL OR Hotel_ID = ? " +
-                        "ORDER BY CASE WHEN Hotel_ID IS NULL THEN 0 ELSE 1 END, TypeID";
-                try (PreparedStatement ps = conn.prepareStatement(sql)) {
-                    ps.setInt(1, hotelId);
-                    try (ResultSet rs = ps.executeQuery()) {
-                        while (rs.next()) {
-                            int id = rs.getInt("TypeID");
-                            String name = rs.getString("Name") != null ? rs.getString("Name").trim() : "";
-                            int cap = rs.getInt("Capacity");
-                            BigDecimal price = rs.getBigDecimal("BasePrice");
-                            boolean isExtra = rs.getObject("Hotel_ID") != null;
-                            String tag = isExtra ? " [Extra]" : "";
-                            map.put(id, name + tag + " (Max " + cap + " | " + formatDotMoney(price) + ")");
-                        }
-                    }
-                }
+        String sql = "SELECT TypeID, Name, Capacity, BasePrice FROM RoomType ORDER BY TypeID";
+        try (Connection conn = DatabaseConnection.getConnection();
+             Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(sql)) {
+            while (rs.next()) {
+                int id = rs.getInt("TypeID");
+                String name = rs.getString("Name") != null ? rs.getString("Name").trim() : "";
+                int cap = rs.getInt("Capacity");
+                BigDecimal price = rs.getBigDecimal("BasePrice");
+                map.put(id, name + " (Max " + cap + " | " + formatDotMoney(price) + ")");
             }
         }
         return map;
     }
 
-    public int addRoomType(String name, BigDecimal basePrice, int capacity, Integer hotelId) throws SQLException {
+    public int addRoomType(String name, BigDecimal basePrice, int capacity) throws SQLException {
         if (name == null || name.trim().isEmpty()) {
             throw new IllegalArgumentException("Please enter a room type name.");
         }
@@ -264,19 +211,13 @@ public class HotelAppDAO {
             throw new IllegalArgumentException("Default price cannot be negative.");
         }
         try (Connection conn = DatabaseConnection.getConnection()) {
-            ensureExtendedColumns(conn);
             int nextId = nextId(conn, "RoomType", "TypeID");
-            String sql = "INSERT INTO RoomType (TypeID, Name, BasePrice, Capacity, Hotel_ID) VALUES (?, ?, ?, ?, ?)";
+            String sql = "INSERT INTO RoomType (TypeID, Name, BasePrice, Capacity) VALUES (?, ?, ?, ?)";
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
                 ps.setInt(1, nextId);
                 ps.setString(2, name.trim());
                 ps.setBigDecimal(3, basePrice);
                 ps.setInt(4, capacity);
-                if (hotelId != null) {
-                    ps.setInt(5, hotelId);
-                } else {
-                    ps.setNull(5, java.sql.Types.INTEGER);
-                }
                 ps.executeUpdate();
                 return nextId;
             }
@@ -304,34 +245,24 @@ public class HotelAppDAO {
     }
 
     public int addRoomsByPattern(int hotelId, int floorNumber, String roomsPattern, int typeId,
-                                 String status, BigDecimal customRoomPrice) throws SQLException {
+                                 String status) throws SQLException {
         List<String> roomNumbers = parseRoomPattern(roomsPattern);
         if (roomNumbers.isEmpty()) {
             throw new IllegalArgumentException("Please enter valid room numbers (e.g. 101-105 or 101, 102, 104).");
         }
-        if (customRoomPrice != null && customRoomPrice.compareTo(BigDecimal.ZERO) < 0) {
-            throw new IllegalArgumentException("Custom room price cannot be negative.");
-        }
 
-        String sql = "INSERT IGNORE INTO Room (Hotel_ID, Room_Number, RoomStatus, FloorNumber, TypeID, RoomPrice) " +
-                "VALUES (?, ?, ?, ?, ?, ?)";
+        String sql = "INSERT IGNORE INTO Room (Hotel_ID, Room_Number, RoomStatus, FloorNumber, TypeID) " +
+                "VALUES (?, ?, ?, ?, ?)";
         int count = 0;
-        try (Connection conn = DatabaseConnection.getConnection()) {
-            ensureExtendedColumns(conn);
-            try (PreparedStatement ps = conn.prepareStatement(sql)) {
-                for (String num : roomNumbers) {
-                    ps.setInt(1, hotelId);
-                    ps.setString(2, num);
-                    ps.setString(3, status);
-                    ps.setInt(4, floorNumber);
-                    ps.setInt(5, typeId);
-                    if (customRoomPrice != null) {
-                        ps.setBigDecimal(6, customRoomPrice);
-                    } else {
-                        ps.setNull(6, java.sql.Types.DECIMAL);
-                    }
-                    count += ps.executeUpdate();
-                }
+        try (Connection conn = DatabaseConnection.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            for (String num : roomNumbers) {
+                ps.setInt(1, hotelId);
+                ps.setString(2, num);
+                ps.setString(3, status);
+                ps.setInt(4, floorNumber);
+                ps.setInt(5, typeId);
+                count += ps.executeUpdate();
             }
         }
         return count;
@@ -344,22 +275,18 @@ public class HotelAppDAO {
         ensureDefaultRoomTypes();
         List<Integer> typeIds = new ArrayList<>();
         try (Connection conn = DatabaseConnection.getConnection()) {
-            ensureExtendedColumns(conn);
-            try (PreparedStatement ps = conn.prepareStatement(
-                    "SELECT TypeID FROM RoomType WHERE Hotel_ID IS NULL OR Hotel_ID = ? ORDER BY TypeID")) {
-                ps.setInt(1, hotelId);
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        typeIds.add(rs.getInt("TypeID"));
-                    }
+            try (Statement st = conn.createStatement();
+                 ResultSet rs = st.executeQuery("SELECT TypeID FROM RoomType ORDER BY TypeID")) {
+                while (rs.next()) {
+                    typeIds.add(rs.getInt("TypeID"));
                 }
             }
             if (typeIds.isEmpty()) {
-                throw new SQLException("No room types are available for this hotel yet.");
+                throw new SQLException("No room types are available yet.");
             }
 
-            String sql = "INSERT IGNORE INTO Room (Hotel_ID, Room_Number, RoomStatus, FloorNumber, TypeID, RoomPrice) " +
-                    "VALUES (?, ?, 'Available', ?, ?, NULL)";
+            String sql = "INSERT IGNORE INTO Room (Hotel_ID, Room_Number, RoomStatus, FloorNumber, TypeID) " +
+                    "VALUES (?, ?, 'Available', ?, ?)";
             int insertedCount = 0;
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
                 for (int floor = 1; floor <= totalFloors; floor++) {
@@ -381,19 +308,14 @@ public class HotelAppDAO {
     }
 
     public void updateRoom(int hotelId, String oldRoomNumber, String newRoomNumber,
-                           int floorNumber, int newTypeId, String roomStatus, BigDecimal customRoomPrice) throws SQLException {
+                           int floorNumber, int newTypeId, String roomStatus) throws SQLException {
         if (oldRoomNumber == null || oldRoomNumber.trim().isEmpty()) {
             throw new IllegalArgumentException("Please enter the current room number.");
         }
         if (newRoomNumber == null || newRoomNumber.trim().isEmpty()) {
             throw new IllegalArgumentException("Please enter the new room number.");
         }
-        if (customRoomPrice != null && customRoomPrice.compareTo(BigDecimal.ZERO) < 0) {
-            throw new IllegalArgumentException("Room price cannot be negative.");
-        }
         try (Connection conn = DatabaseConnection.getConnection()) {
-            ensureExtendedColumns(conn);
-
             Integer currentTypeId = null;
             try (PreparedStatement ps = conn.prepareStatement(
                     "SELECT TypeID FROM Room WHERE Hotel_ID = ? AND Room_Number = ?")) {
@@ -416,33 +338,28 @@ public class HotelAppDAO {
                     ps.setString(2, oldRoomNumber.trim());
                     try (ResultSet rs = ps.executeQuery()) {
                         if (rs.next() && rs.getInt(1) > 0) {
-                            throw new SQLException("Cannot change the room type because this room already has stay history. You can still update its room number, floor, price, or status.");
+                            throw new SQLException("Cannot change the room type because this room already has stay history. You can still update its room number, floor, or status.");
                         }
                     }
                 }
             }
 
-            String sql = "UPDATE Room SET Room_Number = ?, FloorNumber = ?, TypeID = ?, RoomStatus = ?, RoomPrice = ? " +
+            String sql = "UPDATE Room SET Room_Number = ?, FloorNumber = ?, TypeID = ?, RoomStatus = ? " +
                     "WHERE Hotel_ID = ? AND Room_Number = ?";
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
                 ps.setString(1, newRoomNumber.trim());
                 ps.setInt(2, floorNumber);
                 ps.setInt(3, newTypeId);
                 ps.setString(4, roomStatus);
-                if (customRoomPrice != null) {
-                    ps.setBigDecimal(5, customRoomPrice);
-                } else {
-                    ps.setNull(5, java.sql.Types.DECIMAL);
-                }
-                ps.setInt(6, hotelId);
-                ps.setString(7, oldRoomNumber.trim());
+                ps.setInt(5, hotelId);
+                ps.setString(6, oldRoomNumber.trim());
                 ps.executeUpdate();
             }
         }
     }
 
     public BigDecimal resolveNightlyRate(Connection conn, int typeId, LocalDate nightDate,
-                                         BigDecimal customRoomPrice, BigDecimal basePrice) throws SQLException {
+                                         BigDecimal basePrice) throws SQLException {
         String sql = "SELECT hr.Price " +
                 "FROM HasRate hr " +
                 "JOIN RatePlan rp ON hr.RatePlan_ID = rp.RatePlan_ID " +
@@ -458,7 +375,17 @@ public class HotelAppDAO {
                 }
             }
         }
-        return (customRoomPrice != null) ? customRoomPrice : basePrice;
+        return basePrice;
+    }
+
+    public BigDecimal estimateStayTotal(Connection conn, int typeId, LocalDate checkIn, LocalDate checkOut,
+                                        BigDecimal basePrice) throws SQLException {
+        long nights = Math.max(1L, ChronoUnit.DAYS.between(checkIn, checkOut));
+        BigDecimal total = BigDecimal.ZERO;
+        for (long i = 0; i < nights; i++) {
+            total = total.add(resolveNightlyRate(conn, typeId, checkIn.plusDays(i), basePrice));
+        }
+        return total;
     }
 
     private List<String> parseRoomPattern(String pattern) {
@@ -494,7 +421,7 @@ public class HotelAppDAO {
         List<RoomOption> list = new ArrayList<>();
         StringBuilder sql = new StringBuilder(
                 "SELECT h.Hotel_ID, h.Name AS HotelName, rm.Room_Number, rm.FloorNumber, " +
-                        "rt.TypeID, rt.Name AS RoomTypeName, rt.Capacity, rt.BasePrice, rm.RoomPrice, rm.RoomStatus " +
+                        "rt.TypeID, rt.Name AS RoomTypeName, rt.Capacity, rt.BasePrice, rm.RoomStatus " +
                         "FROM Room rm " +
                         "JOIN Hotels h ON rm.Hotel_ID = h.Hotel_ID " +
                         "JOIN RoomType rt ON rm.TypeID = rt.TypeID " +
@@ -518,31 +445,32 @@ public class HotelAppDAO {
 
         sql.append("ORDER BY h.Hotel_ID, rm.FloorNumber, rm.Room_Number");
 
-        try (Connection conn = DatabaseConnection.getConnection()) {
-            ensureExtendedColumns(conn);
-            try (PreparedStatement ps = conn.prepareStatement(sql.toString())) {
-                int idx = 1;
-                String kw = (hotelKeyword == null ? "" : hotelKeyword.trim());
-                ps.setString(idx++, "%" + kw + "%");
-                if (checkIn != null && checkOut != null) {
-                    ps.setDate(idx++, Date.valueOf(checkOut));
-                    ps.setDate(idx++, Date.valueOf(checkIn));
-                }
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        list.add(new RoomOption(
-                                rs.getInt("Hotel_ID"),
-                                rs.getString("HotelName") != null ? rs.getString("HotelName").trim() : "",
-                                rs.getString("Room_Number"),
-                                rs.getInt("FloorNumber"),
-                                rs.getInt("TypeID"),
-                                rs.getString("RoomTypeName") != null ? rs.getString("RoomTypeName").trim() : "",
-                                rs.getInt("Capacity"),
-                                rs.getBigDecimal("BasePrice"),
-                                rs.getBigDecimal("RoomPrice"),
-                                rs.getString("RoomStatus")
-                        ));
-                    }
+        try (Connection conn = DatabaseConnection.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql.toString())) {
+            int idx = 1;
+            String kw = (hotelKeyword == null ? "" : hotelKeyword.trim());
+            ps.setString(idx++, "%" + kw + "%");
+            if (checkIn != null && checkOut != null) {
+                ps.setDate(idx++, Date.valueOf(checkOut));
+                ps.setDate(idx++, Date.valueOf(checkIn));
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                LocalDate rateDate = (checkIn != null) ? checkIn : LocalDate.now();
+                while (rs.next()) {
+                    int typeId = rs.getInt("TypeID");
+                    BigDecimal basePrice = rs.getBigDecimal("BasePrice");
+                    BigDecimal effectivePrice = resolveNightlyRate(conn, typeId, rateDate, basePrice);
+                    list.add(new RoomOption(
+                            rs.getInt("Hotel_ID"),
+                            rs.getString("HotelName") != null ? rs.getString("HotelName").trim() : "",
+                            rs.getString("Room_Number"),
+                            rs.getInt("FloorNumber"),
+                            typeId,
+                            rs.getString("RoomTypeName") != null ? rs.getString("RoomTypeName").trim() : "",
+                            rs.getInt("Capacity"),
+                            effectivePrice,
+                            rs.getString("RoomStatus")
+                    ));
                 }
             }
         }
@@ -700,9 +628,36 @@ public class HotelAppDAO {
     public List<GuestSummary> searchGuests(String keyword) throws SQLException {
         List<GuestSummary> list = new ArrayList<>();
         String kw = "%" + (keyword == null ? "" : keyword.trim()) + "%";
-        String sql = "SELECT g.Guest_ID, g.Doc_ID, g.Name, COALESCE(MIN(gp.Phone), '') AS Phone " +
+        String sql = "SELECT g.Guest_ID, g.Doc_ID, g.Name, COALESCE(MIN(gp.Phone), '') AS Phone, " +
+                "CASE " +
+                "  WHEN MAX(CASE WHEN s.StayID IS NOT NULL AND s.Checkout IS NULL THEN 1 " +
+                "             WHEN r.BookingStatus = 'CheckedIn' THEN 1 ELSE 0 END) = 1 THEN 'Checked In' " +
+                "  WHEN MAX(CASE WHEN s.Checkout IS NOT NULL OR r.BookingStatus = 'CheckedOut' THEN 1 ELSE 0 END) = 1 THEN 'Checked Out' " +
+                "  ELSE 'No Stay' " +
+                "END AS StayStatus, " +
+                "COALESCE(( " +
+                "  SELECT SUM(il.Amount) " +
+                "  FROM Stays s2 " +
+                "  JOIN Reservation r2 ON s2.Reservation_ID = r2.Reservation_ID " +
+                "  JOIN InvoiceLine il ON s2.Invoice_ID = il.Invoice_ID " +
+                "  WHERE r2.Guest_ID = g.Guest_ID " +
+                "), 0) AS TotalInvoice, " +
+                "COALESCE(( " +
+                "  SELECT SUM(p.Amount) " +
+                "  FROM Stays s3 " +
+                "  JOIN Reservation r3 ON s3.Reservation_ID = r3.Reservation_ID " +
+                "  JOIN Payment p ON s3.Invoice_ID = p.Invoice_ID " +
+                "  WHERE r3.Guest_ID = g.Guest_ID " +
+                "), 0) AS TotalPaid, " +
+                "COUNT(DISTINCT s.Invoice_ID) AS InvoiceCount, " +
+                "MAX(CASE WHEN inv.Status = 'Paid' THEN 1 ELSE 0 END) AS HasPaidInvoice, " +
+                "MAX(CASE WHEN inv.Status = 'PartiallyPaid' THEN 1 ELSE 0 END) AS HasPartialInvoice, " +
+                "MAX(CASE WHEN inv.Status IN ('Open', 'Unpaid') THEN 1 ELSE 0 END) AS HasOpenOrUnpaidInvoice " +
                 "FROM Guests g " +
                 "LEFT JOIN Guests_Phone gp ON g.Guest_ID = gp.Guest_ID " +
+                "LEFT JOIN Reservation r ON g.Guest_ID = r.Guest_ID " +
+                "LEFT JOIN Stays s ON r.Reservation_ID = s.Reservation_ID " +
+                "LEFT JOIN Invoices inv ON s.Invoice_ID = inv.Invoice_ID " +
                 "WHERE LOWER(g.Name) LIKE LOWER(?) " +
                 "   OR LOWER(g.Doc_ID) LIKE LOWER(?) " +
                 "   OR COALESCE(gp.Phone, '') LIKE ? " +
@@ -716,11 +671,41 @@ public class HotelAppDAO {
             ps.setString(3, kw);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
+                    BigDecimal totalInvoice = rs.getBigDecimal("TotalInvoice");
+                    BigDecimal totalPaid = rs.getBigDecimal("TotalPaid");
+                    if (totalInvoice == null) totalInvoice = BigDecimal.ZERO;
+                    if (totalPaid == null) totalPaid = BigDecimal.ZERO;
+                    int invoiceCount = rs.getInt("InvoiceCount");
+                    boolean hasPaidInvoice = rs.getInt("HasPaidInvoice") == 1;
+                    boolean hasPartialInvoice = rs.getInt("HasPartialInvoice") == 1;
+                    boolean hasOpenOrUnpaidInvoice = rs.getInt("HasOpenOrUnpaidInvoice") == 1;
+
+                    String paymentStatus;
+                    if (totalInvoice.compareTo(BigDecimal.ZERO) > 0) {
+                        if (totalPaid.compareTo(totalInvoice) >= 0) {
+                            paymentStatus = "Paid";
+                        } else if (totalPaid.compareTo(BigDecimal.ZERO) > 0) {
+                            paymentStatus = "Partially Paid";
+                        } else {
+                            paymentStatus = "Unpaid";
+                        }
+                    } else if (totalPaid.compareTo(BigDecimal.ZERO) > 0 || hasPaidInvoice) {
+                        paymentStatus = "Paid";
+                    } else if (hasPartialInvoice) {
+                        paymentStatus = "Partially Paid";
+                    } else if (invoiceCount > 0 || hasOpenOrUnpaidInvoice) {
+                        paymentStatus = "Unpaid";
+                    } else {
+                        paymentStatus = "N/A";
+                    }
+
                     list.add(new GuestSummary(
                             rs.getInt("Guest_ID"),
                             rs.getString("Doc_ID"),
                             rs.getString("Name"),
-                            rs.getString("Phone")
+                            rs.getString("Phone"),
+                            rs.getString("StayStatus"),
+                            paymentStatus
                     ));
                 }
             }
@@ -730,15 +715,8 @@ public class HotelAppDAO {
 
     public void deleteHotel(int hotelId) throws SQLException {
         try (Connection conn = DatabaseConnection.getConnection()) {
-            ensureExtendedColumns(conn);
             conn.setAutoCommit(false);
             try {
-                try (PreparedStatement ps = conn.prepareStatement(
-                        "DELETE FROM RoomType WHERE Hotel_ID = ?")) {
-                    ps.setInt(1, hotelId);
-                    ps.executeUpdate();
-                }
-
                 try (PreparedStatement ps = conn.prepareStatement(
                         "DELETE FROM Room WHERE Hotel_ID = ?")) {
                     ps.setInt(1, hotelId);
