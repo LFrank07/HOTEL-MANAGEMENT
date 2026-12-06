@@ -326,7 +326,7 @@ public class HotelManagementUI {
     // ================================ TAB 2 ==================================
     // =========== ADD HOTEL, ROOM TYPE, ROOMS & EDIT EXISTING ROOM ============
     // =========================================================================
-    private JPanel buildTab2AddEditHotelAndRoom() {
+   private JPanel buildTab2AddEditHotelAndRoom() {
         JPanel container = new JPanel(new GridLayout(1, 2, 18, 0));
         container.setBorder(BorderFactory.createEmptyBorder(14, 10, 14, 10));
         container.setOpaque(false);
@@ -463,8 +463,37 @@ public class HotelManagementUI {
                     throw new IllegalArgumentException("Please select a Hotel and a Room Type.");
                 }
                 int floor = Integer.parseInt(floorNumberField.getText().trim());
+                String rawPattern = roomsPatternField.getText().trim();
+                if (rawPattern.isEmpty()) {
+                    throw new IllegalArgumentException("Please enter room number(s).");
+                }
+
+                for (String token : rawPattern.split(",")) {
+                    String part = token.trim();
+                    if (part.isEmpty()) continue;
+
+                    if (part.contains("-")) {
+                        String[] bounds = part.split("-");
+                        if (bounds.length != 2) {
+                            throw new IllegalArgumentException("Invalid room range format: " + part);
+                        }
+                        int startRoom = Integer.parseInt(bounds[0].trim());
+                        int endRoom = Integer.parseInt(bounds[1].trim());
+                        if (startRoom > endRoom) {
+                            throw new IllegalArgumentException(
+                                    "Invalid input: Room range cannot be in reverse order (" + startRoom + "-" + endRoom + ")."
+                            );
+                        }
+                        for (int r = startRoom; r <= endRoom; r++) {
+                            validateRoomFloor(String.valueOf(r), floor);
+                        }
+                    } else {
+                        validateRoomFloor(part, floor);
+                    }
+                }
+
                 String st = String.valueOf(roomStatusCombo.getSelectedItem());
-                int added = dao.addRoomsByPattern(selectedHotel.id, floor, roomsPatternField.getText(),
+                int added = dao.addRoomsByPattern(selectedHotel.id, floor, rawPattern,
                         selectedType.id, st);
                 JOptionPane.showMessageDialog(container, "Saved " + added + " room(s) on Floor " + floor + ".");
             } catch (Exception ex) {
@@ -544,6 +573,18 @@ public class HotelManagementUI {
         container.add(leftStack);
         container.add(rightStack);
         return container;
+    }
+
+    private void validateRoomFloor(String roomNo, int floor) {
+        String clean = roomNo.trim();
+        if (clean.matches("\\d{3,}")) {
+            String roomFloorPart = clean.substring(0, clean.length() - 2);
+            if (!roomFloorPart.equals(String.valueOf(floor))) {
+                throw new IllegalArgumentException(
+                        "Invalid input: Room " + clean + " does not belong to Floor " + floor + "."
+                );
+            }
+        }
     }
 
     private void reloadRoomTypes() {
