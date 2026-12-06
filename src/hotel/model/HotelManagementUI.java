@@ -45,6 +45,7 @@ public class HotelManagementUI {
     // ================= SHARED DATA FOR TAB 2 =================
     private JComboBox<ComboItem> tab2HotelCombo;
     private JComboBox<ComboItem> tab2RoomTypeCombo;
+    private JComboBox<ComboItem> editRoomTypeCombo;
 
     // ================= SHARED DATA FOR TAB 3 =================
     private final DefaultTableModel guestTableModel = new DefaultTableModel(
@@ -333,6 +334,7 @@ public class HotelManagementUI {
 
         tab2HotelCombo = new JComboBox<>();
         tab2RoomTypeCombo = new JComboBox<>();
+        editRoomTypeCombo = new JComboBox<>();
 
         // --- Left column: Add Hotel + Add Room Type ---
         JPanel hotelCard = new JPanel(new GridLayout(0, 2, 8, 8));
@@ -468,6 +470,7 @@ public class HotelManagementUI {
                     throw new IllegalArgumentException("Please enter room number(s).");
                 }
 
+                List<String> requestedRooms = new ArrayList<>();
                 for (String token : rawPattern.split(",")) {
                     String part = token.trim();
                     if (part.isEmpty()) continue;
@@ -485,10 +488,28 @@ public class HotelManagementUI {
                             );
                         }
                         for (int r = startRoom; r <= endRoom; r++) {
-                            validateRoomFloor(String.valueOf(r), floor);
+                            String rStr = String.valueOf(r);
+                            validateRoomFloor(rStr, floor);
+                            requestedRooms.add(rStr);
                         }
                     } else {
                         validateRoomFloor(part, floor);
+                        requestedRooms.add(part);
+                    }
+                }
+
+                // Check duplicate / overlapping rooms before saving
+                List<String> existingRooms = dao.getExistingRooms(selectedHotel.id, requestedRooms);
+                if (!existingRooms.isEmpty()) {
+                    String dupList = String.join(", ", existingRooms);
+                    if (existingRooms.size() == requestedRooms.size()) {
+                        throw new IllegalArgumentException(
+                                "These room(s) have already been saved in this hotel: " + dupList + "."
+                        );
+                    } else {
+                        throw new IllegalArgumentException(
+                                "Overlap detected: Room(s) " + dupList + " already exist in this hotel. Please enter only new room numbers."
+                        );
                     }
                 }
 
@@ -515,6 +536,8 @@ public class HotelManagementUI {
         editRoomCard.add(newRoomField);
         editRoomCard.add(new JLabel("New Floor:"));
         editRoomCard.add(editFloorField);
+        editRoomCard.add(new JLabel("New Room Type:"));
+        editRoomCard.add(editRoomTypeCombo);
         editRoomCard.add(new JLabel("New Status:"));
         editRoomCard.add(editStatusCombo);
         editRoomCard.add(new JLabel(""));
@@ -523,16 +546,17 @@ public class HotelManagementUI {
         updateRoomBtn.addActionListener(e -> {
             try {
                 ComboItem selectedHotel = (ComboItem) tab2HotelCombo.getSelectedItem();
-                ComboItem selectedType = (ComboItem) tab2RoomTypeCombo.getSelectedItem();
+                ComboItem selectedType = (ComboItem) editRoomTypeCombo.getSelectedItem();
                 if (selectedHotel == null || selectedType == null) {
                     throw new IllegalArgumentException("Please select a Hotel and a Room Type.");
                 }
                 String oldNo = oldRoomField.getText().trim();
                 String newNo = newRoomField.getText().trim().isEmpty() ? oldNo : newRoomField.getText().trim();
                 int fl = Integer.parseInt(editFloorField.getText().trim());
+                validateRoomFloor(newNo, fl);
                 String st = String.valueOf(editStatusCombo.getSelectedItem());
                 dao.updateRoom(selectedHotel.id, oldNo, newNo, fl, selectedType.id, st);
-                JOptionPane.showMessageDialog(container, "Updated room " + oldNo + " -> " + newNo + ".");
+                JOptionPane.showMessageDialog(container, "Updated room " + oldNo + " -> " + newNo + " (" + selectedType.label + ").");
             } catch (Exception ex) {
                 JOptionPane.showMessageDialog(container, HotelAppDAO.friendlyDbMessage(ex), "Update Room Notice", JOptionPane.WARNING_MESSAGE);
             }
@@ -591,8 +615,11 @@ public class HotelManagementUI {
         if (tab2RoomTypeCombo == null) return;
         try {
             tab2RoomTypeCombo.removeAllItems();
+            if (editRoomTypeCombo != null) editRoomTypeCombo.removeAllItems();
             for (Map.Entry<Integer, String> entry : dao.getRoomTypes().entrySet()) {
-                tab2RoomTypeCombo.addItem(new ComboItem(entry.getKey(), entry.getValue()));
+                ComboItem item = new ComboItem(entry.getKey(), entry.getValue());
+                tab2RoomTypeCombo.addItem(item);
+                if (editRoomTypeCombo != null) editRoomTypeCombo.addItem(item);
             }
         } catch (Exception ex) {
             JOptionPane.showMessageDialog(null, HotelAppDAO.friendlyDbMessage(ex), "Room Type Notice", JOptionPane.WARNING_MESSAGE);
