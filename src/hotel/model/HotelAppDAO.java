@@ -244,6 +244,26 @@ public class HotelAppDAO {
         }
     }
 
+    public List<String> getExistingRooms(int hotelId, List<String> roomNumbers) throws SQLException {
+        List<String> existing = new ArrayList<>();
+        if (roomNumbers == null || roomNumbers.isEmpty()) return existing;
+
+        String sql = "SELECT 1 FROM Room WHERE Hotel_ID = ? AND Room_Number = ?";
+        try (Connection conn = DatabaseConnection.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            for (String num : roomNumbers) {
+                ps.setInt(1, hotelId);
+                ps.setString(2, num.trim());
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        existing.add(num.trim());
+                    }
+                }
+            }
+        }
+        return existing;
+    }
+
     public int addRoomsByPattern(int hotelId, int floorNumber, String roomsPattern, int typeId,
                                  String status) throws SQLException {
         List<String> roomNumbers = parseRoomPattern(roomsPattern);
