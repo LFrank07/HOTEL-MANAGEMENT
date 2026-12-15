@@ -120,7 +120,6 @@ public class HotelAppDAO {
         }
         String raw = ex.getMessage() != null ? ex.getMessage().trim() : "";
         String lower = raw.toLowerCase(Locale.ROOT);
-
         if (lower.contains("uq_stays_reservation") || lower.contains("duplicate entry")) {
             return "This reservation has already been checked in and cannot be checked in again.";
         }
@@ -174,8 +173,8 @@ public class HotelAppDAO {
                 String sql = "INSERT INTO RoomType (TypeID, Name, BasePrice, Capacity) VALUES " +
                         "(1, 'Standard Single', 500000.00, 1), " +
                         "(2, 'Standard Double', 800000.00, 2), " +
-                        "(3, 'Superior Twin',   1100000.00, 2), " +
-                        "(4, 'Deluxe Family',   1600000.00, 4), " +
+                        "(3, 'Superior Twin', 1100000.00, 2), " +
+                        "(4, 'Deluxe Family', 1600000.00, 4), " +
                         "(5, 'Executive Suite', 2500000.00, 5)";
                 st.executeUpdate(sql);
             }
@@ -198,6 +197,23 @@ public class HotelAppDAO {
             }
         }
         return map;
+    }
+
+    public List<String> getRoomTypeNames() throws SQLException {
+        ensureDefaultRoomTypes();
+        List<String> names = new ArrayList<>();
+        String sql = "SELECT Name FROM RoomType GROUP BY Name ORDER BY MIN(TypeID)";
+        try (Connection conn = DatabaseConnection.getConnection();
+             Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(sql)) {
+            while (rs.next()) {
+                String name = rs.getString("Name");
+                if (name != null && !name.trim().isEmpty()) {
+                    names.add(name.trim());
+                }
+            }
+        }
+        return names;
     }
 
     public int addRoomType(String name, BigDecimal basePrice, int capacity) throws SQLException {
@@ -247,7 +263,6 @@ public class HotelAppDAO {
     public List<String> getExistingRooms(int hotelId, List<String> roomNumbers) throws SQLException {
         List<String> existing = new ArrayList<>();
         if (roomNumbers == null || roomNumbers.isEmpty()) return existing;
-
         String sql = "SELECT 1 FROM Room WHERE Hotel_ID = ? AND Room_Number = ?";
         try (Connection conn = DatabaseConnection.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -270,7 +285,6 @@ public class HotelAppDAO {
         if (roomNumbers.isEmpty()) {
             throw new IllegalArgumentException("Please enter valid room numbers (e.g. 101-105 or 101, 102, 104).");
         }
-
         String sql = "INSERT IGNORE INTO Room (Hotel_ID, Room_Number, RoomStatus, FloorNumber, TypeID) " +
                 "VALUES (?, ?, ?, ?, ?)";
         int count = 0;
@@ -304,7 +318,6 @@ public class HotelAppDAO {
             if (typeIds.isEmpty()) {
                 throw new SQLException("No room types are available yet.");
             }
-
             String sql = "INSERT IGNORE INTO Room (Hotel_ID, Room_Number, RoomStatus, FloorNumber, TypeID) " +
                     "VALUES (?, ?, 'Available', ?, ?)";
             int insertedCount = 0;
@@ -314,7 +327,6 @@ public class HotelAppDAO {
                         String roomNumber = String.format("%d%02d", floor, idx);
                         int typeIndex = ((idx - 1) * typeIds.size()) / roomsPerFloor;
                         int typeId = typeIds.get(typeIndex);
-
                         ps.setInt(1, hotelId);
                         ps.setString(2, roomNumber);
                         ps.setInt(3, floor);
@@ -350,7 +362,6 @@ public class HotelAppDAO {
             if (currentTypeId == null) {
                 throw new SQLException("Room '" + oldRoomNumber.trim() + "' was not found in this hotel.");
             }
-
             if (currentTypeId != newTypeId) {
                 try (PreparedStatement ps = conn.prepareStatement(
                         "SELECT COUNT(*) FROM Stays WHERE Hotel_ID = ? AND Room_Number = ?")) {
@@ -363,7 +374,6 @@ public class HotelAppDAO {
                     }
                 }
             }
-
             String sql = "UPDATE Room SET Room_Number = ?, FloorNumber = ?, TypeID = ?, RoomStatus = ? " +
                     "WHERE Hotel_ID = ? AND Room_Number = ?";
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -384,7 +394,7 @@ public class HotelAppDAO {
                 "FROM HasRate hr " +
                 "JOIN RatePlan rp ON hr.RatePlan_ID = rp.RatePlan_ID " +
                 "WHERE hr.TypeID = ? " +
-                "  AND ? BETWEEN DATE(rp.StartDate) AND DATE(rp.EndDate) " +
+                "AND ? BETWEEN DATE(rp.StartDate) AND DATE(rp.EndDate) " +
                 "LIMIT 1";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setInt(1, typeId);
@@ -416,7 +426,6 @@ public class HotelAppDAO {
         for (String part : pattern.split(",")) {
             String token = part.trim();
             if (token.isEmpty()) continue;
-
             if (token.contains("-")) {
                 String[] bounds = token.split("-");
                 if (bounds.length == 2) {
@@ -437,32 +446,47 @@ public class HotelAppDAO {
     }
 
     public List<RoomOption> searchRoomsByHotel(String hotelKeyword, LocalDate checkIn, LocalDate checkOut,
-                                                 boolean onlyAvailable) throws SQLException {
+                                               boolean onlyAvailable) throws SQLException {
+        return searchRooms(hotelKeyword, "All Types", 0, checkIn, checkOut, onlyAvailable);
+    }
+
+    public List<RoomOption> searchRooms(String hotelKeyword, String roomTypeName, int minGuests,
+                                        LocalDate checkIn, LocalDate checkOut,
+                                        boolean onlyAvailable) throws SQLException {
         List<RoomOption> list = new ArrayList<>();
         StringBuilder sql = new StringBuilder(
                 "SELECT h.Hotel_ID, h.Name AS HotelName, rm.Room_Number, rm.FloorNumber, " +
-                        "rt.TypeID, rt.Name AS RoomTypeName, rt.Capacity, rt.BasePrice, rm.RoomStatus " +
-                        "FROM Room rm " +
-                        "JOIN Hotels h ON rm.Hotel_ID = h.Hotel_ID " +
-                        "JOIN RoomType rt ON rm.TypeID = rt.TypeID " +
-                        "WHERE LOWER(h.Name) LIKE LOWER(?) ");
+                "rt.TypeID, rt.Name AS RoomTypeName, rt.Capacity, rt.BasePrice, rm.RoomStatus " +
+                "FROM Room rm " +
+                "JOIN Hotels h ON rm.Hotel_ID = h.Hotel_ID " +
+                "JOIN RoomType rt ON rm.TypeID = rt.TypeID " +
+                "WHERE LOWER(h.Name) LIKE LOWER(?) "
+        );
 
+        boolean filterRoomType = roomTypeName != null
+                && !roomTypeName.trim().isEmpty()
+                && !"All Types".equalsIgnoreCase(roomTypeName.trim());
+
+        if (filterRoomType) {
+            sql.append("AND LOWER(TRIM(rt.Name)) = LOWER(?) ");
+        }
+        if (minGuests > 0) {
+            sql.append("AND rt.Capacity >= ? ");
+        }
         if (onlyAvailable) {
             sql.append("AND rm.RoomStatus = 'Available' ");
         }
-
         if (checkIn != null && checkOut != null) {
             sql.append("AND NOT EXISTS ( " +
-                    "  SELECT 1 FROM Stays s " +
-                    "  JOIN Reservation r ON s.Reservation_ID = r.Reservation_ID " +
-                    "  WHERE s.Hotel_ID = rm.Hotel_ID " +
-                    "    AND s.Room_Number = rm.Room_Number " +
-                    "    AND s.Checkout IS NULL " +
-                    "    AND r.BookingStatus NOT IN ('Cancelled', 'NoShow') " +
-                    "    AND r.StartDate <= ? AND r.EndDate >= ? " +
+                    "SELECT 1 FROM Stays s " +
+                    "JOIN Reservation r ON s.Reservation_ID = r.Reservation_ID " +
+                    "WHERE s.Hotel_ID = rm.Hotel_ID " +
+                    "AND s.Room_Number = rm.Room_Number " +
+                    "AND s.CheckOut IS NULL " +
+                    "AND r.BookingStatus NOT IN ('Cancelled', 'NoShow') " +
+                    "AND r.StartDate <= ? AND r.EndDate >= ? " +
                     ") ");
         }
-
         sql.append("ORDER BY h.Hotel_ID, rm.FloorNumber, rm.Room_Number");
 
         try (Connection conn = DatabaseConnection.getConnection();
@@ -470,10 +494,18 @@ public class HotelAppDAO {
             int idx = 1;
             String kw = (hotelKeyword == null ? "" : hotelKeyword.trim());
             ps.setString(idx++, "%" + kw + "%");
+
+            if (filterRoomType) {
+                ps.setString(idx++, roomTypeName.trim());
+            }
+            if (minGuests > 0) {
+                ps.setInt(idx++, minGuests);
+            }
             if (checkIn != null && checkOut != null) {
                 ps.setDate(idx++, Date.valueOf(checkOut));
                 ps.setDate(idx++, Date.valueOf(checkIn));
             }
+
             try (ResultSet rs = ps.executeQuery()) {
                 LocalDate rateDate = (checkIn != null) ? checkIn : LocalDate.now();
                 while (rs.next()) {
@@ -502,16 +534,15 @@ public class HotelAppDAO {
         String sql = "SELECT h.Hotel_ID, h.Name AS HotelName, s.Room_Number, s.StayID, " +
                 "r.Reservation_ID, COALESCE(g.Name, 'Walk-in / Unlinked') AS GuestName, " +
                 "DATE(s.CheckIn) AS CheckInDate, r.EndDate, " +
-                "CASE WHEN r.EndDate < CURRENT_DATE() THEN 'OVERDUE' ELSE 'DUE_TODAY' END AS AlertStatus " +
+                "CASE WHEN r.EndDate < CURRENT_DATE() THEN 'OVERDUE' ELSE 'DUE TODAY' END AS AlertStatus " +
                 "FROM Stays s " +
                 "JOIN Reservation r ON s.Reservation_ID = r.Reservation_ID " +
                 "JOIN Hotels h ON s.Hotel_ID = h.Hotel_ID " +
                 "LEFT JOIN Guests g ON r.Guest_ID = g.Guest_ID " +
-                "WHERE s.Checkout IS NULL " +
-                "  AND r.EndDate <= CURRENT_DATE() " +
-                "  AND LOWER(h.Name) LIKE LOWER(?) " +
+                "WHERE s.CheckOut IS NULL " +
+                "AND r.EndDate <= CURRENT_DATE() " +
+                "AND LOWER(h.Name) LIKE LOWER(?) " +
                 "ORDER BY r.EndDate ASC, s.Room_Number ASC";
-
         try (Connection conn = DatabaseConnection.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, "%" + (hotelKeyword == null ? "" : hotelKeyword.trim()) + "%");
@@ -545,7 +576,6 @@ public class HotelAppDAO {
         if (noOfGuests < 1) {
             throw new IllegalArgumentException("Number of guests must be at least 1.");
         }
-
         try (Connection conn = DatabaseConnection.getConnection()) {
             conn.setAutoCommit(false);
             try {
@@ -577,11 +607,10 @@ public class HotelAppDAO {
                         }
                     }
                 }
-
                 if (guestId == -1) {
                     guestId = nextId(conn, "Guests", "Guest_ID");
                     String finalDocId = cleanDocId.isEmpty()
-                            ? ("G" + guestId + "_" + (System.currentTimeMillis() % 100000))
+                            ? ("G" + guestId + (System.currentTimeMillis() % 100000))
                             : cleanDocId;
                     try (PreparedStatement ps = conn.prepareStatement(
                             "INSERT INTO Guests (Guest_ID, Doc_ID, Name) VALUES (?, ?, ?)")) {
@@ -591,7 +620,6 @@ public class HotelAppDAO {
                         ps.executeUpdate();
                     }
                 }
-
                 if (!cleanPhone.isEmpty()) {
                     Integer ownerId = null;
                     try (PreparedStatement ps = conn.prepareStatement("SELECT Guest_ID FROM Guests_Phone WHERE Phone = ?")) {
@@ -650,25 +678,19 @@ public class HotelAppDAO {
         String kw = "%" + (keyword == null ? "" : keyword.trim()) + "%";
         String sql = "SELECT g.Guest_ID, g.Doc_ID, g.Name, COALESCE(MIN(gp.Phone), '') AS Phone, " +
                 "CASE " +
-                "  WHEN MAX(CASE WHEN s.StayID IS NOT NULL AND s.Checkout IS NULL THEN 1 " +
-                "             WHEN r.BookingStatus = 'CheckedIn' THEN 1 ELSE 0 END) = 1 THEN 'Checked In' " +
-                "  WHEN MAX(CASE WHEN s.Checkout IS NOT NULL OR r.BookingStatus = 'CheckedOut' THEN 1 ELSE 0 END) = 1 THEN 'Checked Out' " +
-                "  ELSE 'No Stay' " +
+                "WHEN MAX(CASE WHEN s.StayID IS NOT NULL AND s.CheckOut IS NULL THEN 1 " +
+                "WHEN r.BookingStatus = 'CheckedIn' THEN 1 ELSE 0 END) = 1 THEN 'Checked In' " +
+                "WHEN MAX(CASE WHEN s.CheckOut IS NOT NULL OR r.BookingStatus = 'CheckedOut' THEN 1 ELSE 0 END) = 1 THEN 'Checked Out' " +
+                "ELSE 'No Stay' " +
                 "END AS StayStatus, " +
-                "COALESCE(( " +
-                "  SELECT SUM(il.Amount) " +
-                "  FROM Stays s2 " +
-                "  JOIN Reservation r2 ON s2.Reservation_ID = r2.Reservation_ID " +
-                "  JOIN InvoiceLine il ON s2.Invoice_ID = il.Invoice_ID " +
-                "  WHERE r2.Guest_ID = g.Guest_ID " +
-                "), 0) AS TotalInvoice, " +
-                "COALESCE(( " +
-                "  SELECT SUM(p.Amount) " +
-                "  FROM Stays s3 " +
-                "  JOIN Reservation r3 ON s3.Reservation_ID = r3.Reservation_ID " +
-                "  JOIN Payment p ON s3.Invoice_ID = p.Invoice_ID " +
-                "  WHERE r3.Guest_ID = g.Guest_ID " +
-                "), 0) AS TotalPaid, " +
+                "COALESCE((SELECT SUM(il.Amount) FROM Stays s2 " +
+                "JOIN Reservation r2 ON s2.Reservation_ID = r2.Reservation_ID " +
+                "JOIN InvoiceLine il ON s2.Invoice_ID = il.Invoice_ID " +
+                "WHERE r2.Guest_ID = g.Guest_ID), 0) AS TotalInvoice, " +
+                "COALESCE((SELECT SUM(p.Amount) FROM Stays s3 " +
+                "JOIN Reservation r3 ON s3.Reservation_ID = r3.Reservation_ID " +
+                "JOIN Payment p ON s3.Invoice_ID = p.Invoice_ID " +
+                "WHERE r3.Guest_ID = g.Guest_ID), 0) AS TotalPaid, " +
                 "COUNT(DISTINCT s.Invoice_ID) AS InvoiceCount, " +
                 "MAX(CASE WHEN inv.Status = 'Paid' THEN 1 ELSE 0 END) AS HasPaidInvoice, " +
                 "MAX(CASE WHEN inv.Status = 'PartiallyPaid' THEN 1 ELSE 0 END) AS HasPartialInvoice, " +
@@ -679,8 +701,8 @@ public class HotelAppDAO {
                 "LEFT JOIN Stays s ON r.Reservation_ID = s.Reservation_ID " +
                 "LEFT JOIN Invoices inv ON s.Invoice_ID = inv.Invoice_ID " +
                 "WHERE LOWER(g.Name) LIKE LOWER(?) " +
-                "   OR LOWER(g.Doc_ID) LIKE LOWER(?) " +
-                "   OR COALESCE(gp.Phone, '') LIKE ? " +
+                "OR LOWER(g.Doc_ID) LIKE LOWER(?) " +
+                "OR COALESCE(gp.Phone, '') LIKE ? " +
                 "GROUP BY g.Guest_ID, g.Doc_ID, g.Name " +
                 "ORDER BY g.Guest_ID";
 
@@ -737,21 +759,17 @@ public class HotelAppDAO {
         try (Connection conn = DatabaseConnection.getConnection()) {
             conn.setAutoCommit(false);
             try {
-                try (PreparedStatement ps = conn.prepareStatement(
-                        "DELETE FROM Room WHERE Hotel_ID = ?")) {
+                try (PreparedStatement ps = conn.prepareStatement("DELETE FROM Room WHERE Hotel_ID = ?")) {
                     ps.setInt(1, hotelId);
                     ps.executeUpdate();
                 }
-
-                try (PreparedStatement ps = conn.prepareStatement(
-                        "DELETE FROM Hotels WHERE Hotel_ID = ?")) {
+                try (PreparedStatement ps = conn.prepareStatement("DELETE FROM Hotels WHERE Hotel_ID = ?")) {
                     ps.setInt(1, hotelId);
                     int deleted = ps.executeUpdate();
                     if (deleted == 0) {
                         throw new SQLException("Hotel #" + hotelId + " could not be found.");
                     }
                 }
-
                 conn.commit();
             } catch (SQLException ex) {
                 try {
@@ -845,3 +863,4 @@ public class HotelAppDAO {
         }
     }
 }
+
