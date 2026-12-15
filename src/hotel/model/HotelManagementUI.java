@@ -125,17 +125,31 @@ public class HotelManagementUI {
         panel.setBorder(BorderFactory.createEmptyBorder(12, 8, 8, 8));
         panel.setOpaque(false);
 
-        JTextField hotelSearchField = new JTextField(16);
-        JTextField checkInField = new JTextField(LocalDate.now().toString(), 10);
-        JTextField checkOutField = new JTextField(LocalDate.now().plusDays(1).toString(), 10);
+        JTextField hotelSearchField = new JTextField(12);
+        JComboBox<String> roomTypeSearchBox = new JComboBox<>();
+        roomTypeSearchBox.addItem("All Types");
+        try {
+            for (String typeName : dao.getRoomTypeNames()) {
+                roomTypeSearchBox.addItem(typeName);
+            }
+        } catch (Exception ignored) {
+        }
+        JTextField searchGuestsField = new JTextField(4);
+
+        JTextField checkInField = new JTextField(LocalDate.now().toString(), 9);
+        JTextField checkOutField = new JTextField(LocalDate.now().plusDays(1).toString(), 9);
         JCheckBox onlyAvailableBox = new JCheckBox("Only Available", true);
         JButton searchBtn = createButton("Search Rooms", new Color(29, 78, 137));
         JButton dueCheckoutBtn = createButton("Check Due Check-Out", new Color(181, 108, 22));
 
-        JPanel topBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
+        JPanel topBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 4));
         topBar.setOpaque(false);
-        topBar.add(new JLabel("Hotel Name:"));
+        topBar.add(new JLabel("Hotel:"));
         topBar.add(hotelSearchField);
+        topBar.add(new JLabel("Room Type:"));
+        topBar.add(roomTypeSearchBox);
+        topBar.add(new JLabel("Guests:"));
+        topBar.add(searchGuestsField);
         topBar.add(new JLabel("Check-in:"));
         topBar.add(checkInField);
         topBar.add(new JLabel("Check-out:"));
@@ -155,7 +169,6 @@ public class HotelManagementUI {
                 int modelRow = table.convertRowIndexToModel(row);
                 String st = String.valueOf(table.getModel().getValueAt(modelRow, 8));
                 boolean isAvailable = "Available".equalsIgnoreCase(st);
-
                 if (!isAvailable) {
                     c.setForeground(new Color(185, 38, 38));
                     c.setBackground(isSelected ? new Color(255, 210, 210) : new Color(253, 236, 236));
@@ -218,13 +231,48 @@ public class HotelManagementUI {
 
         searchBtn.addActionListener(e -> {
             try {
+                Object currentSelected = roomTypeSearchBox.getSelectedItem();
+                roomTypeSearchBox.removeAllItems();
+                roomTypeSearchBox.addItem("All Types");
+                for (String typeName : dao.getRoomTypeNames()) {
+                    roomTypeSearchBox.addItem(typeName);
+                }
+                if (currentSelected != null) {
+                    roomTypeSearchBox.setSelectedItem(currentSelected);
+                }
+
+                String selectedRoomType = roomTypeSearchBox.getSelectedItem() != null
+                        ? roomTypeSearchBox.getSelectedItem().toString()
+                        : "All Types";
+
+                int minGuests = 0;
+                String rawGuests = searchGuestsField.getText().trim();
+                if (!rawGuests.isEmpty()) {
+                    try {
+                        minGuests = Integer.parseInt(rawGuests);
+                        if (minGuests < 0) {
+                            throw new IllegalArgumentException("Number of guests cannot be negative.");
+                        }
+                    } catch (NumberFormatException nfe) {
+                        throw new IllegalArgumentException("Please enter a valid number for Guests.");
+                    }
+                }
+
                 LocalDate start = checkInField.getText().trim().isEmpty() ? null : LocalDate.parse(checkInField.getText().trim());
                 LocalDate end = checkOutField.getText().trim().isEmpty() ? null : LocalDate.parse(checkOutField.getText().trim());
                 if (start != null && end != null && end.isBefore(start)) {
                     throw new IllegalArgumentException("Check-out date cannot be before check-in date.");
                 }
-                List<HotelAppDAO.RoomOption> rooms = dao.searchRoomsByHotel(
-                        hotelSearchField.getText(), start, end, onlyAvailableBox.isSelected());
+
+                List<HotelAppDAO.RoomOption> rooms = dao.searchRooms(
+                        hotelSearchField.getText(),
+                        selectedRoomType,
+                        minGuests,
+                        start,
+                        end,
+                        onlyAvailableBox.isSelected()
+                );
+
                 roomTableModel.setRowCount(0);
                 for (HotelAppDAO.RoomOption r : rooms) {
                     roomTableModel.addRow(new Object[]{
@@ -255,6 +303,7 @@ public class HotelManagementUI {
                 if (!"Available".equalsIgnoreCase(status)) {
                     throw new IllegalArgumentException("This room is currently '" + status + "' and cannot be booked.");
                 }
+
                 int hotelId = ((Number) roomTableModel.getValueAt(modelRow, 0)).intValue();
                 int typeId = ((Number) roomTableModel.getValueAt(modelRow, 4)).intValue();
                 int capacity = ((Number) roomTableModel.getValueAt(modelRow, 6)).intValue();
@@ -266,7 +315,9 @@ public class HotelManagementUI {
                 LocalDate start = LocalDate.parse(checkInField.getText().trim());
                 LocalDate end = LocalDate.parse(checkOutField.getText().trim());
 
-                if (gName.isEmpty()) throw new IllegalArgumentException("Please enter the guest's name.");
+                if (gName.isEmpty()) {
+                    throw new IllegalArgumentException("Please enter the guest's name.");
+                }
                 if (noOfGuests <= 0 || noOfGuests > capacity) {
                     throw new IllegalArgumentException("Number of guests must be between 1 and " + capacity + ".");
                 }
@@ -297,7 +348,8 @@ public class HotelManagementUI {
             if (alerts.isEmpty()) {
                 JOptionPane.showMessageDialog(null,
                         "No active guests are due today or overdue for check-out.",
-                        "Check-Out Status", JOptionPane.INFORMATION_MESSAGE);
+                        "Check-Out Status",
+                        JOptionPane.INFORMATION_MESSAGE);
                 return;
             }
             DefaultTableModel alertModel = new DefaultTableModel(
@@ -322,6 +374,7 @@ public class HotelManagementUI {
             JOptionPane.showMessageDialog(null, HotelAppDAO.friendlyDbMessage(ex), "Check-Out Alert Notice", JOptionPane.WARNING_MESSAGE);
         }
     }
+    
 
     // =========================================================================
     // ================================ TAB 2 ==================================
@@ -562,38 +615,11 @@ public class HotelManagementUI {
             }
         });
 
-        JPanel quickBatchCard = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 6));
-        quickBatchCard.setBorder(BorderFactory.createTitledBorder("Quick Generate Floors x Rooms"));
-        JTextField floorsField = new JTextField("6", 4);
-        JTextField perFloorField = new JTextField("10", 4);
-        JButton generateBtn = createButton("Generate", new Color(75, 85, 99));
-        quickBatchCard.add(new JLabel("Floors:"));
-        quickBatchCard.add(floorsField);
-        quickBatchCard.add(new JLabel("Rooms/Floor:"));
-        quickBatchCard.add(perFloorField);
-        quickBatchCard.add(generateBtn);
-
-        generateBtn.addActionListener(e -> {
-            try {
-                ComboItem selectedHotel = (ComboItem) tab2HotelCombo.getSelectedItem();
-                if (selectedHotel == null) {
-                    throw new IllegalArgumentException("Please select a Hotel first.");
-                }
-                int floors = Integer.parseInt(floorsField.getText().trim());
-                int perFloor = Integer.parseInt(perFloorField.getText().trim());
-                int created = dao.generateRoomsForHotel(selectedHotel.id, floors, perFloor);
-                JOptionPane.showMessageDialog(container, "Generated " + created + " room(s).");
-            } catch (Exception ex) {
-                JOptionPane.showMessageDialog(container, HotelAppDAO.friendlyDbMessage(ex), "Generate Notice", JOptionPane.WARNING_MESSAGE);
-            }
-        });
 
         JPanel rightStack = new JPanel(new BorderLayout(0, 8));
         rightStack.setOpaque(false);
         rightStack.add(addRoomCard, BorderLayout.NORTH);
         rightStack.add(editRoomCard, BorderLayout.CENTER);
-        rightStack.add(quickBatchCard, BorderLayout.SOUTH);
-
         container.add(leftStack);
         container.add(rightStack);
         return container;
@@ -1166,3 +1192,4 @@ public class HotelManagementUI {
         SwingUtilities.invokeLater(HotelManagementUI::new);
     }
 }
+
