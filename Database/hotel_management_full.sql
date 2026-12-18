@@ -123,8 +123,9 @@ CREATE TABLE Guests_Phone (
 
 CREATE TABLE Reservation (
     Reservation_ID INT NOT NULL,
-    StartDate DATE NOT NULL,
-    EndDate DATE NOT NULL,
+    StartDate DATETIME NOT NULL,
+    EndDate DATETIME NOT NULL,
+    Room_Number VARCHAR(10) NULL,
     BookingStatus ENUM('Pending','Confirmed','CheckedIn','CheckedOut','Cancelled','NoShow') NOT NULL DEFAULT 'Pending',
     NoOfGuests INT NOT NULL DEFAULT 1,
     Guest_ID INT NULL,
@@ -133,6 +134,8 @@ CREATE TABLE Reservation (
     CONSTRAINT PK_Reservation PRIMARY KEY (Reservation_ID),
     CONSTRAINT CHK_Reservation_Guests CHECK (NoOfGuests > 0),
     CONSTRAINT CHK_Reservation_Dates CHECK (EndDate >= StartDate),
+    CONSTRAINT FK_Reservation_Room FOREIGN KEY (Hotel_ID, Room_Number)
+        REFERENCES Room (Hotel_ID, Room_Number) ON DELETE RESTRICT ON UPDATE CASCADE,
     CONSTRAINT FK_Reservation_Guests FOREIGN KEY (Guest_ID)
         REFERENCES Guests (Guest_ID)
         ON DELETE SET NULL ON UPDATE CASCADE,

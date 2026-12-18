@@ -10,6 +10,8 @@ import java.sql.Statement;
 import java.text.DecimalFormat;
 import java.text.DecimalFormatSymbols;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.sql.Timestamp;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -445,13 +447,8 @@ public class HotelAppDAO {
         return result;
     }
 
-    public List<RoomOption> searchRoomsByHotel(String hotelKeyword, LocalDate checkIn, LocalDate checkOut,
-                                               boolean onlyAvailable) throws SQLException {
-        return searchRooms(hotelKeyword, "All Types", 0, checkIn, checkOut, onlyAvailable);
-    }
-
     public List<RoomOption> searchRooms(String hotelKeyword, String roomTypeName, int minGuests,
-                                        LocalDate checkIn, LocalDate checkOut,
+                                        LocalDateTime checkIn, LocalDateTime checkOut,
                                         boolean onlyAvailable) throws SQLException {
         List<RoomOption> list = new ArrayList<>();
         StringBuilder sql = new StringBuilder(
@@ -474,18 +471,16 @@ public class HotelAppDAO {
             sql.append("AND rt.Capacity >= ? ");
         }
         if (onlyAvailable) {
-            sql.append("AND rm.RoomStatus = 'Available' ");
+            sql.append("AND rm.RoomStatus <> 'Maintenance' ");
         }
         if (checkIn != null && checkOut != null) {
-            sql.append("AND NOT EXISTS ( " +
-                    "SELECT 1 FROM Stays s " +
-                    "JOIN Reservation r ON s.Reservation_ID = r.Reservation_ID " +
-                    "WHERE s.Hotel_ID = rm.Hotel_ID " +
-                    "AND s.Room_Number = rm.Room_Number " +
-                    "AND s.CheckOut IS NULL " +
-                    "AND r.BookingStatus NOT IN ('Cancelled', 'NoShow') " +
-                    "AND r.StartDate <= ? AND r.EndDate >= ? " +
-                    ") ");
+            sql.append("AND NOT EXISTS (SELECT 1 FROM Reservation r " +
+                    "WHERE r.Hotel_ID = rm.Hotel_ID AND r.Room_Number = rm.Room_Number " +
+                    "AND r.BookingStatus IN ('Pending','Confirmed','CheckedIn') " +
+                    "AND r.StartDate < ? AND r.EndDate > ?) " +
+                    "AND NOT EXISTS (SELECT 1 FROM Stays s JOIN Reservation r ON r.Reservation_ID = s.Reservation_ID " +
+                    "WHERE s.Hotel_ID = rm.Hotel_ID AND s.Room_Number = rm.Room_Number " +
+                    "AND s.CheckIn < ? AND COALESCE(s.Checkout, GREATEST(r.EndDate, NOW())) > ?) ");
         }
         sql.append("ORDER BY h.Hotel_ID, rm.FloorNumber, rm.Room_Number");
 
@@ -502,12 +497,14 @@ public class HotelAppDAO {
                 ps.setInt(idx++, minGuests);
             }
             if (checkIn != null && checkOut != null) {
-                ps.setDate(idx++, Date.valueOf(checkOut));
-                ps.setDate(idx++, Date.valueOf(checkIn));
+                ps.setTimestamp(idx++, Timestamp.valueOf(checkOut));
+                ps.setTimestamp(idx++, Timestamp.valueOf(checkIn));
+                ps.setTimestamp(idx++, Timestamp.valueOf(checkOut));
+                ps.setTimestamp(idx++, Timestamp.valueOf(checkIn));
             }
 
             try (ResultSet rs = ps.executeQuery()) {
-                LocalDate rateDate = (checkIn != null) ? checkIn : LocalDate.now();
+                LocalDate rateDate = (checkIn != null) ? checkIn.toLocalDate() : LocalDate.now();
                 while (rs.next()) {
                     int typeId = rs.getInt("TypeID");
                     BigDecimal basePrice = rs.getBigDecimal("BasePrice");
@@ -534,13 +531,13 @@ public class HotelAppDAO {
         String sql = "SELECT h.Hotel_ID, h.Name AS HotelName, s.Room_Number, s.StayID, " +
                 "r.Reservation_ID, COALESCE(g.Name, 'Walk-in / Unlinked') AS GuestName, " +
                 "DATE(s.CheckIn) AS CheckInDate, r.EndDate, " +
-                "CASE WHEN r.EndDate < CURRENT_DATE() THEN 'OVERDUE' ELSE 'DUE TODAY' END AS AlertStatus " +
+                "CASE WHEN r.EndDate < NOW() THEN 'OVERDUE' ELSE 'DUE TODAY' END AS AlertStatus " +
                 "FROM Stays s " +
                 "JOIN Reservation r ON s.Reservation_ID = r.Reservation_ID " +
                 "JOIN Hotels h ON s.Hotel_ID = h.Hotel_ID " +
                 "LEFT JOIN Guests g ON r.Guest_ID = g.Guest_ID " +
                 "WHERE s.CheckOut IS NULL " +
-                "AND r.EndDate <= CURRENT_DATE() " +
+                "AND DATE(r.EndDate) <= CURRENT_DATE() " +
                 "AND LOWER(h.Name) LIKE LOWER(?) " +
                 "ORDER BY r.EndDate ASC, s.Room_Number ASC";
         try (Connection conn = DatabaseConnection.getConnection();
@@ -565,13 +562,13 @@ public class HotelAppDAO {
         return list;
     }
 
-    public int createReservation(int hotelId, int typeId, LocalDate startDate, LocalDate endDate,
+    public int createReservation(int hotelId, int typeId, String roomNumber, LocalDateTime startDate, LocalDateTime endDate,
                                  int noOfGuests, String docId, String guestName, String phone) throws SQLException {
         if (guestName == null || guestName.trim().isEmpty()) {
             throw new IllegalArgumentException("Please enter the guest's full name.");
         }
         if (startDate == null || endDate == null || !endDate.isAfter(startDate)) {
-            throw new IllegalArgumentException("Check-out date must be after check-in date.");
+            throw new IllegalArgumentException("Check-out must be after check-in.");
         }
         if (noOfGuests < 1) {
             throw new IllegalArgumentException("Number of guests must be at least 1.");
@@ -579,6 +576,20 @@ public class HotelAppDAO {
         try (Connection conn = DatabaseConnection.getConnection()) {
             conn.setAutoCommit(false);
             try {
+                // Serialize bookings for this room and recheck availability after acquiring the lock.
+                try (PreparedStatement lock = conn.prepareStatement("SELECT RoomStatus FROM Room WHERE Hotel_ID = ? AND Room_Number = ? AND TypeID = ? FOR UPDATE")) {
+                    lock.setInt(1, hotelId); lock.setString(2, roomNumber); lock.setInt(3, typeId);
+                    try (ResultSet rs = lock.executeQuery()) {
+                        if (!rs.next() || "Maintenance".equals(rs.getString(1))) throw new SQLException("Room is unavailable.");
+                    }
+                }
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "SELECT 1 FROM Reservation WHERE Hotel_ID = ? AND Room_Number = ? AND BookingStatus IN ('Pending','Confirmed','CheckedIn') AND StartDate < ? AND EndDate > ? " +
+                        "UNION ALL SELECT 1 FROM Stays s JOIN Reservation r ON r.Reservation_ID = s.Reservation_ID WHERE s.Hotel_ID = ? AND s.Room_Number = ? AND s.CheckIn < ? AND COALESCE(s.Checkout, GREATEST(r.EndDate, NOW())) > ? LIMIT 1")) {
+                    ps.setInt(1, hotelId); ps.setString(2, roomNumber); ps.setTimestamp(3, Timestamp.valueOf(endDate)); ps.setTimestamp(4, Timestamp.valueOf(startDate));
+                    ps.setInt(5, hotelId); ps.setString(6, roomNumber); ps.setTimestamp(7, Timestamp.valueOf(endDate)); ps.setTimestamp(8, Timestamp.valueOf(startDate));
+                    try (ResultSet rs = ps.executeQuery()) { if (rs.next()) throw new SQLException("Room is already booked for this time."); }
+                }
                 int guestId = -1;
                 String cleanDocId = docId == null ? "" : docId.trim();
                 String cleanPhone = phone == null ? "" : phone.trim();
@@ -642,16 +653,17 @@ public class HotelAppDAO {
 
                 int resId = nextId(conn, "Reservation", "Reservation_ID");
                 String insertRes = "INSERT INTO Reservation " +
-                        "(Reservation_ID, StartDate, EndDate, BookingStatus, NoOfGuests, Guest_ID, TypeID, Hotel_ID) " +
-                        "VALUES (?, ?, ?, 'Confirmed', ?, ?, ?, ?)";
+                        "(Reservation_ID, StartDate, EndDate, BookingStatus, NoOfGuests, Guest_ID, TypeID, Hotel_ID, Room_Number) " +
+                        "VALUES (?, ?, ?, 'Confirmed', ?, ?, ?, ?, ?)";
                 try (PreparedStatement ps = conn.prepareStatement(insertRes)) {
                     ps.setInt(1, resId);
-                    ps.setDate(2, Date.valueOf(startDate));
-                    ps.setDate(3, Date.valueOf(endDate));
+                    ps.setTimestamp(2, Timestamp.valueOf(startDate));
+                    ps.setTimestamp(3, Timestamp.valueOf(endDate));
                     ps.setInt(4, noOfGuests);
                     ps.setInt(5, guestId);
                     ps.setInt(6, typeId);
                     ps.setInt(7, hotelId);
+                    ps.setString(8, roomNumber);
                     ps.executeUpdate();
                 }
 

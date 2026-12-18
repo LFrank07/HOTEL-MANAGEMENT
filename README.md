@@ -66,3 +66,19 @@ The database connection is implemented in `src/hotel/model/DatabaseConnection.ja
 - Business rules that compare rows or tables are enforced with 6 triggers (room capacity, room type of a reservation, hotel and room of a stay, overlapping stays, overlapping rate plans).
 - Operations that change several tables (check-in, check-out, payment) run inside transactions with COMMIT and ROLLBACK.
 - Indexes: `IDX_Stays_Room_Dates`, `IDX_RatePlan_Dates`, `IDX_Reservation_Hotel_Dates`.
+
+## Booking by date and time
+
+The booking/search fields use `yyyy-MM-dd HH:mm` (hotel local time). A booking
+reserves the selected room for the half-open interval `[check-in, check-out)`:
+for example, a checkout on `2026-12-14 08:00` permits the next check-in at
+`2026-12-14 12:00` (or exactly 08:00). Overlapping bookings are rejected.
+The app locks the room and rechecks availability when saving. The room must
+actually be available when the guest checks in; an overdue guest can therefore
+delay the next check-in. Actual check-in and checkout continue to use the
+current system/database time. Pricing still uses the existing per-night rules.
+
+For an existing database, back it up and run `Database/migrate_reservation_times.sql`
+once before running the updated app. Existing date-only times become midnight;
+review them and manually handle old pending bookings without assigned rooms.
+For a fresh database, use the full setup script instead (it drops existing data).

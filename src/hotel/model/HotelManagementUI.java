@@ -13,6 +13,8 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -136,8 +138,8 @@ public class HotelManagementUI {
         }
         JTextField searchGuestsField = new JTextField(4);
 
-        JTextField checkInField = new JTextField(LocalDate.now().toString(), 9);
-        JTextField checkOutField = new JTextField(LocalDate.now().plusDays(1).toString(), 9);
+        JTextField checkInField = new JTextField(LocalDate.now() + " 14:00", 16);
+        JTextField checkOutField = new JTextField(LocalDate.now().plusDays(1) + " 12:00", 16);
         JCheckBox onlyAvailableBox = new JCheckBox("Only Available", true);
         JButton searchBtn = createButton("Search Rooms", new Color(29, 78, 137));
         JButton dueCheckoutBtn = createButton("Check Due Check-Out", new Color(181, 108, 22));
@@ -150,9 +152,9 @@ public class HotelManagementUI {
         topBar.add(roomTypeSearchBox);
         topBar.add(new JLabel("Guests:"));
         topBar.add(searchGuestsField);
-        topBar.add(new JLabel("Check-in:"));
+        topBar.add(new JLabel("Check-in (yyyy-MM-dd HH:mm):"));
         topBar.add(checkInField);
-        topBar.add(new JLabel("Check-out:"));
+        topBar.add(new JLabel("Check-out (yyyy-MM-dd HH:mm):"));
         topBar.add(checkOutField);
         topBar.add(onlyAvailableBox);
         topBar.add(searchBtn);
@@ -258,10 +260,10 @@ public class HotelManagementUI {
                     }
                 }
 
-                LocalDate start = checkInField.getText().trim().isEmpty() ? null : LocalDate.parse(checkInField.getText().trim());
-                LocalDate end = checkOutField.getText().trim().isEmpty() ? null : LocalDate.parse(checkOutField.getText().trim());
-                if (start != null && end != null && end.isBefore(start)) {
-                    throw new IllegalArgumentException("Check-out date cannot be before check-in date.");
+                LocalDateTime start = checkInField.getText().trim().isEmpty() ? null : LocalDateTime.parse(checkInField.getText().trim(), DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"));
+                LocalDateTime end = checkOutField.getText().trim().isEmpty() ? null : LocalDateTime.parse(checkOutField.getText().trim(), DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"));
+                if (start == null || end == null || !end.isAfter(start)) {
+                    throw new IllegalArgumentException("Enter both times; check-out must be after check-in.");
                 }
 
                 List<HotelAppDAO.RoomOption> rooms = dao.searchRooms(
@@ -300,7 +302,7 @@ public class HotelManagementUI {
             try {
                 int modelRow = roomTable.convertRowIndexToModel(row);
                 String status = String.valueOf(roomTableModel.getValueAt(modelRow, 8));
-                if (!"Available".equalsIgnoreCase(status)) {
+                if ("Maintenance".equalsIgnoreCase(status)) {
                     throw new IllegalArgumentException("This room is currently '" + status + "' and cannot be booked.");
                 }
 
@@ -312,8 +314,8 @@ public class HotelManagementUI {
                 String docId = docIdField.getText().trim();
                 String phone = phoneField.getText().trim();
                 int noOfGuests = Integer.parseInt(guestsCountField.getText().trim());
-                LocalDate start = LocalDate.parse(checkInField.getText().trim());
-                LocalDate end = LocalDate.parse(checkOutField.getText().trim());
+                LocalDateTime start = LocalDateTime.parse(checkInField.getText().trim(), DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"));
+                LocalDateTime end = LocalDateTime.parse(checkOutField.getText().trim(), DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"));
 
                 if (gName.isEmpty()) {
                     throw new IllegalArgumentException("Please enter the guest's name.");
@@ -322,10 +324,10 @@ public class HotelManagementUI {
                     throw new IllegalArgumentException("Number of guests must be between 1 and " + capacity + ".");
                 }
                 if (!end.isAfter(start)) {
-                    throw new IllegalArgumentException("Check-out date must be after check-in date.");
+                    throw new IllegalArgumentException("Check-out must be after check-in.");
                 }
 
-                int resId = dao.createReservation(hotelId, typeId, start, end, noOfGuests, docId, gName, phone);
+                int resId = dao.createReservation(hotelId, typeId, String.valueOf(roomTableModel.getValueAt(modelRow, 2)), start, end, noOfGuests, docId, gName, phone);
                 JOptionPane.showMessageDialog(panel, "Reservation #" + resId + " created successfully.");
                 loadReservationsTable();
             } catch (Exception ex) {
@@ -790,13 +792,13 @@ public class HotelManagementUI {
     private void loadReservationsTable() {
         reservationTableModel.setRowCount(0);
         String sql = "SELECT r.Reservation_ID, g.Name AS guest_name, MIN(gp.Phone) AS phone, " +
-                "rt.Name AS room_type_name, s.Room_Number AS room_number, r.StartDate, r.EndDate, r.BookingStatus " +
+                "rt.Name AS room_type_name, COALESCE(r.Room_Number, s.Room_Number) AS room_number, r.StartDate, r.EndDate, r.BookingStatus " +
                 "FROM Reservation r " +
                 "LEFT JOIN Guests g ON r.Guest_ID = g.Guest_ID " +
                 "LEFT JOIN Guests_Phone gp ON g.Guest_ID = gp.Guest_ID " +
                 "LEFT JOIN RoomType rt ON r.TypeID = rt.TypeID " +
                 "LEFT JOIN Stays s ON r.Reservation_ID = s.Reservation_ID " +
-                "GROUP BY r.Reservation_ID, g.Name, rt.Name, s.Room_Number, r.StartDate, r.EndDate, r.BookingStatus " +
+                "GROUP BY r.Reservation_ID, g.Name, rt.Name, r.Room_Number, s.Room_Number, r.StartDate, r.EndDate, r.BookingStatus " +
                 "ORDER BY r.Reservation_ID";
         try (Connection conn = DatabaseConnection.getConnection();
              Statement stmt = conn.createStatement();
@@ -808,8 +810,8 @@ public class HotelManagementUI {
                         rs.getString("phone") != null ? rs.getString("phone") : "",
                         rs.getString("room_type_name") != null ? rs.getString("room_type_name").trim() : "",
                         rs.getString("room_number") != null ? rs.getString("room_number") : "Unassigned",
-                        rs.getDate("StartDate") != null ? rs.getDate("StartDate").toLocalDate() : null,
-                        rs.getDate("EndDate") != null ? rs.getDate("EndDate").toLocalDate() : null,
+                        rs.getTimestamp("StartDate") != null ? rs.getTimestamp("StartDate").toLocalDateTime() : null,
+                        rs.getTimestamp("EndDate") != null ? rs.getTimestamp("EndDate").toLocalDateTime() : null,
                         rs.getString("BookingStatus")
                 });
             }
@@ -830,8 +832,9 @@ public class HotelManagementUI {
             int hotelId;
             int typeId;
             String currentStatus;
+            String assignedRoom;
             try (PreparedStatement ps = conn.prepareStatement(
-                    "SELECT Hotel_ID, TypeID, BookingStatus FROM Reservation WHERE Reservation_ID = ?")) {
+                    "SELECT Hotel_ID, TypeID, BookingStatus, Room_Number FROM Reservation WHERE Reservation_ID = ?")) {
                 ps.setLong(1, resId);
                 try (ResultSet rs = ps.executeQuery()) {
                     if (!rs.next()) {
@@ -841,6 +844,7 @@ public class HotelManagementUI {
                     hotelId = rs.getInt("Hotel_ID");
                     typeId = rs.getInt("TypeID");
                     currentStatus = rs.getString("BookingStatus");
+                    assignedRoom = rs.getString("Room_Number");
                 }
             }
             if ("CheckedIn".equalsIgnoreCase(currentStatus)) {
@@ -854,9 +858,10 @@ public class HotelManagementUI {
 
             List<String> rooms = new ArrayList<>();
             try (PreparedStatement ps = conn.prepareStatement(
-                    "SELECT Room_Number FROM Room WHERE Hotel_ID = ? AND TypeID = ? AND RoomStatus = 'Available' ORDER BY Room_Number")) {
+                    "SELECT rm.Room_Number FROM Room rm WHERE rm.Hotel_ID = ? AND rm.TypeID = ? AND rm.RoomStatus = 'Available' AND (? IS NULL OR rm.Room_Number = ?) AND NOT EXISTS (SELECT 1 FROM Reservation r WHERE r.Hotel_ID = rm.Hotel_ID AND r.Room_Number = rm.Room_Number AND r.Reservation_ID <> ? AND r.BookingStatus IN ('Pending','Confirmed','CheckedIn') AND r.StartDate < (SELECT EndDate FROM Reservation WHERE Reservation_ID = ?) AND r.EndDate > NOW()) ORDER BY rm.Room_Number")) {
                 ps.setInt(1, hotelId);
                 ps.setInt(2, typeId);
+                ps.setString(3, assignedRoom); ps.setString(4, assignedRoom); ps.setLong(5, resId); ps.setLong(6, resId);
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) rooms.add(rs.getString("Room_Number"));
                 }
@@ -871,6 +876,15 @@ public class HotelManagementUI {
 
             conn.setAutoCommit(false);
             try {
+                // Claim the room atomically; another check-in may have claimed it meanwhile.
+                try (PreparedStatement ps = conn.prepareStatement("UPDATE Room SET RoomStatus = 'Occupied' WHERE Hotel_ID = ? AND Room_Number = ? AND RoomStatus = 'Available'")) {
+                    ps.setInt(1, hotelId); ps.setString(2, roomNum);
+                    if (ps.executeUpdate() != 1) throw new SQLException("Room is no longer available for check-in.");
+                }
+                try (PreparedStatement ps = conn.prepareStatement("UPDATE Reservation SET Room_Number = ? WHERE Reservation_ID = ? AND BookingStatus IN ('Pending','Confirmed') AND EndDate > NOW()")) {
+                    ps.setString(1, roomNum); ps.setLong(2, resId);
+                    if (ps.executeUpdate() != 1) throw new SQLException("Reservation is no longer eligible for check-in.");
+                }
                 long nextInv = 1, nextStay = 1;
                 try (Statement st = conn.createStatement()) {
                     try (ResultSet rs = st.executeQuery("SELECT COALESCE(MAX(Invoice_ID), 0) + 1 FROM Invoices")) {
@@ -897,12 +911,6 @@ public class HotelManagementUI {
                 try (PreparedStatement ps = conn.prepareStatement(
                         "UPDATE Reservation SET BookingStatus = 'CheckedIn' WHERE Reservation_ID = ?")) {
                     ps.setLong(1, resId);
-                    ps.executeUpdate();
-                }
-                try (PreparedStatement ps = conn.prepareStatement(
-                        "UPDATE Room SET RoomStatus = 'Occupied' WHERE Hotel_ID = ? AND Room_Number = ?")) {
-                    ps.setInt(1, hotelId);
-                    ps.setString(2, roomNum);
                     ps.executeUpdate();
                 }
                 conn.commit();
