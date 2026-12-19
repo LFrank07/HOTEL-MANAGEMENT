@@ -833,8 +833,9 @@ public class HotelManagementUI {
             int typeId;
             String currentStatus;
             String assignedRoom;
+            java.sql.Timestamp startTs;
             try (PreparedStatement ps = conn.prepareStatement(
-                    "SELECT Hotel_ID, TypeID, BookingStatus, Room_Number FROM Reservation WHERE Reservation_ID = ?")) {
+                    "SELECT Hotel_ID, TypeID, BookingStatus, Room_Number, StartDate FROM Reservation WHERE Reservation_ID = ?")) {
                 ps.setLong(1, resId);
                 try (ResultSet rs = ps.executeQuery()) {
                     if (!rs.next()) {
@@ -845,6 +846,7 @@ public class HotelManagementUI {
                     typeId = rs.getInt("TypeID");
                     currentStatus = rs.getString("BookingStatus");
                     assignedRoom = rs.getString("Room_Number");
+                    startTs = rs.getTimestamp("StartDate");
                 }
             }
             if ("CheckedIn".equalsIgnoreCase(currentStatus)) {
@@ -853,6 +855,15 @@ public class HotelManagementUI {
             }
             if ("CheckedOut".equalsIgnoreCase(currentStatus) || "Cancelled".equalsIgnoreCase(currentStatus)) {
                 JOptionPane.showMessageDialog(null, "Cannot check in a reservation with status '" + currentStatus + "'.");
+                return;
+            }
+            if (startTs != null && java.time.LocalDateTime.now().isBefore(startTs.toLocalDateTime())) {
+                JOptionPane.showMessageDialog(
+                        null,
+                        "Cannot check in yet! Scheduled check-in time is " + startTs.toLocalDateTime() + ".",
+                        "Check-In Notice",
+                        JOptionPane.WARNING_MESSAGE
+                );
                 return;
             }
 
@@ -875,8 +886,19 @@ public class HotelManagementUI {
             if (roomNum == null) return;
 
             conn.setAutoCommit(false);
-            try {
-                // Claim the room atomically; another check-in may have claimed it meanwhile.
+            try 
+            
+            {
+                try (PreparedStatement psOcc = conn.prepareStatement(
+                        "SELECT COUNT(*) FROM Stays WHERE Hotel_ID = ? AND Room_Number = ? AND Checkout IS NULL")) {
+                    psOcc.setInt(1, hotelId);
+                    psOcc.setString(2, roomNum);
+                    try (ResultSet rsOcc = psOcc.executeQuery()) {
+                        if (rsOcc.next() && rsOcc.getInt(1) > 0) {
+                            throw new SQLException("Room " + roomNum + " is currently occupied! Please check out the previous guest first.");
+                        }
+                    }
+                }
                 try (PreparedStatement ps = conn.prepareStatement("UPDATE Room SET RoomStatus = 'Occupied' WHERE Hotel_ID = ? AND Room_Number = ? AND RoomStatus = 'Available'")) {
                     ps.setInt(1, hotelId); ps.setString(2, roomNum);
                     if (ps.executeUpdate() != 1) throw new SQLException("Room is no longer available for check-in.");
@@ -1200,4 +1222,5 @@ public class HotelManagementUI {
         SwingUtilities.invokeLater(HotelManagementUI::new);
     }
 }
+
 
