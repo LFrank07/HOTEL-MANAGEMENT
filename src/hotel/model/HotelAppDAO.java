@@ -595,18 +595,31 @@ public class HotelAppDAO {
                 String cleanPhone = phone == null ? "" : phone.trim();
 
                 if (!cleanDocId.isEmpty()) {
-                    try (PreparedStatement ps = conn.prepareStatement("SELECT Guest_ID FROM Guests WHERE Doc_ID = ? LIMIT 1")) {
+                    try (PreparedStatement ps = conn.prepareStatement("SELECT Guest_ID, Name FROM Guests WHERE Doc_ID = ? LIMIT 1")) {
                         ps.setString(1, cleanDocId);
                         try (ResultSet rs = ps.executeQuery()) {
-                            if (rs.next()) guestId = rs.getInt("Guest_ID");
+                            if (rs.next()) {
+                                String existingName = rs.getString("Name").trim();
+                                if (!existingName.equalsIgnoreCase(guestName.trim())) {
+                                    throw new SQLException("Doc ID '" + cleanDocId + "' already belongs to another guest: " + existingName);
+                                }
+                                guestId = rs.getInt("Guest_ID");
+                            }
                         }
                     }
                 }
                 if (guestId == -1 && !cleanPhone.isEmpty()) {
-                    try (PreparedStatement ps = conn.prepareStatement("SELECT Guest_ID FROM Guests_Phone WHERE Phone = ? LIMIT 1")) {
+                    try (PreparedStatement ps = conn.prepareStatement(
+                            "SELECT g.Guest_ID, g.Name FROM Guests_Phone p JOIN Guests g ON g.Guest_ID = p.Guest_ID WHERE p.Phone = ? LIMIT 1")) {
                         ps.setString(1, cleanPhone);
                         try (ResultSet rs = ps.executeQuery()) {
-                            if (rs.next()) guestId = rs.getInt("Guest_ID");
+                            if (rs.next()) {
+                                String existingName = rs.getString("Name").trim();
+                                if (!existingName.equalsIgnoreCase(guestName.trim())) {
+                                    throw new SQLException("Phone number '" + cleanPhone + "' already belongs to another guest: " + existingName);
+                                }
+                                guestId = rs.getInt("Guest_ID");
+                            }
                         }
                     }
                 }
